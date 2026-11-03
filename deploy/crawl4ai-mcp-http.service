@@ -1,0 +1,20 @@
+[Unit]
+Description=Crawl4AI Streamable HTTP MCP adapter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/crawl4ai-mcp/main
+ExecStart=/data/crawl4ai-mcp/main/.venv/bin/python /data/crawl4ai-mcp/main/server.py
+Environment=CRAWL4AI_AUTH_FILE=/home/ubuntu/crawl4ai-service/.mcp-authorization
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=150
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
