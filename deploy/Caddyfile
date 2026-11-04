@@ -1,5 +1,7 @@
 # Same client policy as the existing SearXNG / X-Scraper MCP endpoints.
+import /data/crawl4ai-mcp/main/deploy/icons.caddy
 crawl4ai.moukaeritai.work {
+	import crawl4ai_mcp_icons /data/crawl4ai-mcp/main/web
 	log {
 		output file /home/ubuntu/caddy/logs/crawl4ai-access.log {
 			roll_size 10MiB
@@ -24,7 +26,10 @@ crawl4ai.moukaeritai.work {
 	}
 
 	handle / {
-		reverse_proxy 127.0.0.1:8784
+		root * /data/crawl4ai-mcp/main/web
+		header Cache-Control "no-store"
+		rewrite * /index.html
+		file_server
 	}
 
 	handle /.well-known/oauth-protected-resource* {
