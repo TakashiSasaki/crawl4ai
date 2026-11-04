@@ -6,7 +6,12 @@ health before acting; do not treat the recorded version/UID as universal.
 ## Ownership and entrypoints
 
 - Service directory: `/home/ubuntu/crawl4ai-service/`.
-- Source of truth: its `docker-compose.yml` and `README.md`.
+- Versioned backend source: `/data/crawl4ai-mcp/main/deploy/backend/` contains
+  Compose, an empty `.env.example`, the native verification script/input and
+  observed upstream image identity. Runtime copies remain in the service
+  directory: `docker-compose.yml` and `verify.py`. Keep these copies aligned.
+  Secrets, logs, cached data and evidence remain outside Git. The original
+  inactive SSE relay is preserved in the repository's `legacy/` directory.
 - Container: `crawl4ai`, image `unclecode/crawl4ai:latest`; observed v0.9.5 ARM64.
 - REST: `http://127.0.0.1:11235`, SSE: `/mcp/sse`.
 - Cache bind: `/home/ubuntu/.crawl4ai_cache` to
@@ -76,10 +81,13 @@ systemctl --user status tunnel-client@crawl4ai.service --no-pager
 python3 /home/ubuntu/crawl4ai-service/verify.py
 ```
 
-The last command exercises REST and direct SSE, writes files under
-`verification/`, and is not evidence of a ChatGPT call. Inspect its current
-implementation before reuse. It uses a prepared `verification/crawl-request.json`
-derived from the container SDK; regenerate only if missing or incompatible.
+The last command is the installed copy of `deploy/backend/verify_backend.py`.
+It exercises REST and direct SSE, writes files under `verification/`, and is not
+evidence of a ChatGPT call. To run from the Git source, set
+`CRAWL4AI_SERVICE_DIR=/home/ubuntu/crawl4ai-service`; optionally point
+`CRAWL4AI_VERIFY_DIR` at an ignored private evidence directory. It uses an existing
+output-directory crawl-request.json or falls back to the tracked SDK-generated
+input. Regenerate that input only if the installed SDK makes it incompatible.
 
 For SQLite checks run Python inside the container as the application UID, not
 the host user. After permission repairs, confirm a new cache write and the

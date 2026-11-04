@@ -15,6 +15,17 @@ MCPはStreamable HTTP、JSON応答、ステートレス。サービスは
 トンネルID・プロファイル・バックエンドのコンテナ・キャッシュは維持します。
 クライアントでツール一覧を更新すると新しい定義を利用できます。
 
+## ソース管理
+
+作成したMCP本体、stdioブリッジ、Caddy・systemd設定、テスト、運用スキルを
+このリポジトリで管理します。バックエンド導入時のCompose設定・native検証コード・
+検証入力は [deploy/backend](deploy/backend/README.md)、旧SSEブリッジは
+[legacy](legacy/README.md) に保存しています。稼働用のコピーと秘密ファイルは
+`/home/ubuntu/crawl4ai-service/` にあります。
+
+実際の認証情報、トンネルプロファイル、キャッシュDB、成果物、署名鍵、ログ、
+検証結果はGit管理の対象外です。現在のGitHubリポジトリは非公開です。
+
 ## ツールと返却量
 
 `md`、`html`、`ask`、`crawl`、`pdf`、`screenshot` と、
