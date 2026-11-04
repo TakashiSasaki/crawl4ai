@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import uuid
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -18,6 +19,49 @@ def data(result):
     if result.isError:
         raise RuntimeError("Tool returned isError; inspect private service diagnostics.")
     return result.structuredContent or json.loads(result.content[0].text)
+
+
+async def verify_followup(session):
+    """A self-contained delayed DOM fixture exercises the real browser/backend."""
+    marker = "followup" + uuid.uuid4().hex
+    paragraph = ("Rendered article body with useful research context. " * 25) + marker
+    delayed = ('<article><h1>' + marker + '</h1><p>' + paragraph + '</p>'
+               '<a class="ready" href="story">' + marker + '</a><a>Missing link</a></article>')
+    fixture = ('raw:<html><head><base href="https://example.com/followup/"></head><body>'
+               '<p>Loading fixture.</p><div id="results"></div><script>setTimeout(() => {'
+               'document.getElementById("results").innerHTML=' + json.dumps(delayed)
+               + ';}, 300);</script></body></html>')
+    paired_args = {"url": fixture, "css_selector": "#results a", "attributes": ["text", "href"]}
+    before = data(await session.call_tool("extract_by_selector", paired_args))
+    assert before["total_matches"] == 0
+    waited = data(await session.call_tool("extract_by_selector", {
+        **paired_args, "wait_for_selector": ".ready", "wait_timeout_ms": 3000}))
+    assert waited["items"] == [{"text": marker, "href": "https://example.com/followup/story"},
+                                {"text": "Missing link", "href": None}]
+    assert waited["cache_read"] is False
+    schema = {"type": "array", "x-selector": "#results a", "items": {"type": "object", "properties": {
+        "title": {"type": "string"}, "url": {"type": "string", "x-attribute": "href"}}, "required": ["title"]}}
+    extracted = data(await session.call_tool("extract_json", {
+        "url": fixture, "wait_for_selector": ".ready", "json_schema": schema}))
+    assert len(extracted["data"]) == 2 and extracted["data"][0] == {"title": marker, "url": "story"}
+    for filtering in ("raw", "fit", "bm25"):
+        args = {"url": fixture, "filter_type": filtering, "wait_for_selector": ".ready", "chunk_size": 4000}
+        if filtering == "bm25": args["query"] = marker
+        value = data(await session.call_tool("md", args))
+        assert marker in value["content"] and value["expires_at"] is None
+    delayed_only = data(await session.call_tool("extract_by_selector", {
+        **paired_args, "wait_for_selector": "body", "delay_seconds": 0.7}))
+    assert delayed_only["total_matches"] == 2
+    timeout = await session.call_tool("extract_by_selector", {
+        **paired_args, "wait_for_selector": "#never-" + marker, "wait_timeout_ms": 100})
+    assert timeout.isError and timeout.structuredContent["error"]["code"] == "wait_timeout"
+    unknown = await session.call_tool("md", {"url": "https://example.com/", "limit": 1})
+    assert unknown.isError and unknown.structuredContent["error"]["unknown_parameters"] == ["limit"]
+    missing = await session.call_tool("read_document", {"document_id": "0" * 64})
+    assert missing.isError and missing.structuredContent["error"]["code"] == "document_not_found"
+    return {"dynamic_pairs": 2, "css_and_delay_wait_verified": True, "json_wait_verified": True,
+            "markdown_wait_modes": ["raw", "fit", "bm25"], "wait_timeout_classified": True,
+            "argument_recovery_verified": True, "indefinite_document_retention_disclosed": True}
 
 
 async def main(args):
@@ -41,6 +85,7 @@ async def main(args):
                 report["read_only_tools"]=sorted(read_only_names)
                 first=data(await session.call_tool("md",{"url":args.crawl_url,"filter_type":"raw","chunk_size":200}))
                 assert first["returned_chars"]<=200 and first["total_chars"]>40
+                assert first["expires_at"] is None
                 report["document_id"]=first["document_id"]
                 report["document_total_chars"]=first["total_chars"]
                 offset=first["next_offset"]
@@ -62,6 +107,8 @@ async def main(args):
                             error=await stdio.call_tool("execute_js",{})
                             assert error.isError
                             report["stdio_catalog_and_snapshot_parity"]=True
+                if args.followup:
+                    report["followup"] = await verify_followup(session)
                 if args.artifacts:
                     artifact=data(await session.call_tool("pdf",{"url":args.crawl_url}))
                     assert "base64" not in artifact and artifact["page_count"]>=1
@@ -98,5 +145,6 @@ if __name__=="__main__":
     parser.add_argument("--stdio-url",default="http://127.0.0.1:8784/mcp")
     parser.add_argument("--artifacts",action="store_true")
     parser.add_argument("--extraction",action="store_true")
+    parser.add_argument("--followup",action="store_true",help="Verify delayed DOM, paired attributes, waiting Markdown and recovery errors against the real backend")
     parser.add_argument("--output",type=Path)
     asyncio.run(main(parser.parse_args()))

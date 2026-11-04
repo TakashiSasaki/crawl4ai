@@ -36,6 +36,9 @@ class NativeBackend(FixtureBackend):
         writer=PdfWriter(); writer.add_blank_page(width=72,height=72)
         output=BytesIO(); writer.write(output); self.pdf=output.getvalue()
         self.markdown=MARKDOWN
+        self.html=HTML
+        self.redirected_url=None
+        self.crawl_error=None
         url={"type":"string"}
         self.tools=[t.Tool(name="md",inputSchema={"type":"object","properties":{
             "url":url,"f":{"type":"string","enum":["raw","fit","bm25","llm"]},
@@ -46,7 +49,8 @@ class NativeBackend(FixtureBackend):
                 "output_path":{"type":["string","null"],"deprecated":True,"description":"REMOVED in 0.9.0"}},"required":["url"]})
               for name in ("pdf","screenshot")],
             t.Tool(name="execute_js",inputSchema={"type":"object"}),
-            t.Tool(name="crawl",inputSchema={"type":"object","properties":{"urls":{"type":"array","items":url}},"required":["urls"]})]
+            t.Tool(name="crawl",inputSchema={"type":"object","properties":{"urls":{"type":"array","items":url},
+                "crawler_config":{"type":"object","additionalProperties":True}},"required":["urls"]})]
 
         async def list_tools(req):
             self.requests.append(req)
@@ -63,8 +67,11 @@ class NativeBackend(FixtureBackend):
             if args.get("url")=="https://error.example/":
                 payload={"error":403,"detail":"Access denied by fixture"}
             elif name=="md": payload={"url":args["url"],"markdown":self.markdown,"filter":args.get("f")}
-            elif name=="html": payload={"html":HTML,"success":True}
-            elif name=="crawl": payload={"success":True,"results":[{"success":True,"html":HTML}]}
+            elif name=="html": payload={"html":self.html,"success":True}
+            elif name=="crawl": payload={"success":True,"results":[{
+                "success":self.crawl_error is None,"html":self.html,"error_message":self.crawl_error,
+                "url":args["urls"][0],"redirected_url":self.redirected_url,
+                "markdown":{"raw_markdown":self.markdown,"fit_markdown":"# Fit content\n\nReadable article."}}]}
             elif name=="pdf": payload={"success":True,"pdf":base64.b64encode(self.pdf).decode()}
             elif name=="screenshot": payload={"success":True,"screenshot":base64.b64encode(PNG).decode()}
             elif name=="ask": payload=json.dumps({"doc_results":[{"text":"Fixture documentation","score":1.0}]})

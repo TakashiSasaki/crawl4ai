@@ -42,6 +42,9 @@ Read the owning README for complete schemas/examples. Relevant invariants:
   `read_document(document_id, offset, chunk_size)` reads the same stored text
   without another backend call. Reconstruct all chunks before parsing stored
   JSON. `mode=outline` exposes H1-H3/section IDs; `section_id` reads that section.
+  Saved document responses have `expires_at=null`; there is no automatic TTL or
+  eviction. Missing IDs return `document_not_found` and ask the client to repeat
+  its original request. An ID alone cannot recover a deleted record's URL.
 - Public names are `filter_type`, `query`, `cache_revision`; old `f/q/c` still
   work internally. `cache_revision` is the upstream revision string, not a
   boolean cache-bypass switch. Conflicting aliases fail explicitly.
@@ -57,6 +60,27 @@ Read the owning README for complete schemas/examples. Relevant invariants:
   `x-selector` and `x-attribute` annotations. A plain JSON Schema cannot infer
   selectors. Extraction fetches through the existing backend `crawl`, not a
   new unrestricted HTTP client; external/dynamic schema references are rejected.
+  `attributes=["text","href"]` returns dictionaries in one fetch; missing
+  attributes are null and href/src resolve against the final URL and HTML base.
+  Do not combine it with `attribute` or `include_html=true`. Legacy attribute
+  values remain unchanged. In JSON extraction, put the repeated-row selector
+  on the array and field selectors inside items; missing optional fields are
+  omitted. The tool description contains a tested table example.
+- `md` and both extractors accept `wait_for_selector`, `wait_timeout_ms`
+  (1..30000, default 10000, requires a selector) and `delay_seconds` (0..10).
+  Only CSS waits are accepted; the backend always receives an explicit css:
+  prefix. Active waiting forces WRITE_ONLY cache mode and records cache_read=false,
+  preserving snapshots without expiry. md ignores cache_revision for this fresh
+  path; raw/fit generation matches v0.9.5, with BM25 applied afterward. llm with
+  waiting is rejected before fetching. Zero delay alone retains the native path.
+  raw: HTML also needs a selector with delay, since v0.9.5 otherwise skips browser
+  rendering and ignores delay. Never silently ignore an unsupported wait.
+  CSS deadline failures are `wait_timeout`, distinct from a successful empty
+  extraction and from navigation errors.
+- Invalid arguments expose bounded key names, allowed/missing keys, constraint
+  and parameter_path without copying input values. Do not forward jsonschema's
+  raw exception message; it can contain the caller's values. Nested anyOf errors
+  should identify the useful failing branch.
 - `execute_js` is hidden and direct calls fail while the backend flag is off.
   Keep `CRAWL4AI_DISABLED_TOOLS` aligned with actual backend configuration.
   Deprecated output_path and hooks.code are removed from public schemas.
@@ -105,6 +129,7 @@ cd /data/crawl4ai-mcp/main
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python -m pip check
 .venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --artifacts --extraction
+.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --followup
 ```
 
 Fixture tests include 180k+ Japanese/emoji reconstruction, saved section reads,
@@ -112,6 +137,10 @@ artifact bytes/auth/persistence, schema/extraction correctness, metadata/error
 parity, and a separate Caddy instance testing token redaction during a proxy
 failure. Live verify performs a few real crawls and PDF generation; it prints
 metadata only. Keep raw evidence under ignored private `verification/`.
+The followup option uses self-contained delayed raw HTML with a CSS wait to
+exercise the actual browser without publishing fixtures or weakening egress.
+It verifies paired fields, both extractors, raw/fit/BM25, explicit delay, timeout
+classification, argument repair and missing-document recovery.
 
 Prepare/validate Caddy imports and the HTTP service first. Install the tracked
 stdio bridge to the existing path only after the facade passes acceptance. Check

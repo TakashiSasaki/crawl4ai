@@ -57,6 +57,10 @@ MCPはStreamable HTTP、JSON応答、ステートレス。サービスは
 
 応答の `document_id`、`total_chars`、`content`、`next_offset`、`has_more` を使います。
 続きはネットワーク取得を行わず、保存した同じ文書から読み出します。
+保存文書には自動TTL・自動削除がなく、応答の `expires_at` は `null` です。
+保存データがある限り再起動後も同じIDを使えます。存在しないIDには
+`document_not_found` と元の取得ツール・引数での再取得案内を返します。
+IDだけから元URLを復元することはできません。`read_document` が自動再取得することもありません。
 
 ```json
 {"name":"read_document","arguments":{"document_id":"<id>","offset":2000,"chunk_size":2000}}
@@ -86,6 +90,19 @@ BM25では上流からraw Markdownを取得し、こちらで段落単位のBM25
 ```
 
 CSS抽出には `attribute`、`include_html`、`offset`、`limit` もあります。
+`attributes: ["text", "href"]` を指定すると、同じ要素のテキストとURLを一度の取得で返します。
+
+```json
+{"name":"extract_by_selector","arguments":{"url":"https://example.com/","css_selector":"a","attributes":["text","href"]}}
+```
+
+この場合の `items` は `[{"text":"記事タイトル","href":"https://example.com/article"}]`
+のようなオブジェクト配列です。`text` は可読テキストの予約名、その他はHTML属性名で、
+指定は1〜10個、重複なしです。欠けた属性は `null` になります。`href` と `src` は
+リダイレクト後のURLとHTMLのbase要素を考慮して絶対URL化します。
+`attribute` または `include_html: true` との併用はエラーになります。
+従来の文字列配列や、`attribute: "href"` が返す元の属性値は維持します。
+
 `extract_json` は標準JSON SchemaにCSS指定用の `x-selector` と属性取得用の
 `x-attribute` を付けます。JSON Schemaだけから意味に合うCSSを推測する方式ではありません。
 
@@ -94,9 +111,53 @@ CSS抽出には `attribute`、`include_html`、`offset`、`limit` もありま�
 ```
 
 配列では配列スキーマの `x-selector` が繰り返し要素を選び、`items` が各要素を定義します。
+表では、見出しだけの行を除外し、存在しないリンクを任意項目にする例を使えます。
+
+```json
+{"type":"array","x-selector":"table tr:has(td)","items":{"type":"object","properties":{"title":{"type":"string","x-selector":"td:first-of-type"},"url":{"type":"string","x-selector":"a","x-attribute":"href"}},"required":["title"]}}
+```
+
+これは `json_schema` に渡す例です。リストなら配列側の `x-selector` を `.product` や
+`ul.results > li` にし、`items` 内を各要素からの相対セレクタで定義します。
+欠けた任意項目は省略します。結合セルの自動展開は行いません。
 取得データをJSON Schemaで検証します。外部参照・動的参照は受け付けません。
 HTML取得は既存バックエンドの `crawl` を使い、独自に任意URLへHTTPアクセスしません。
 これらの抽出と `ask`（同梱ドキュメント検索）にモデルAPIキーは不要です。
+
+## 動的ページの待機
+
+`md`、`extract_by_selector`、`extract_json` は共通の待機引数を受け付けます。
+
+| 引数 | 意味・範囲 |
+| --- | --- |
+| `wait_for_selector` | 表示されるまで待つCSSセレクタ。JavaScriptは指定不可 |
+| `wait_timeout_ms` | CSS待機の上限。既定10,000、1〜30,000ミリ秒。セレクタ指定が必要 |
+| `delay_seconds` | 内容を取り出す前の追加待機。既定0、0〜10秒 |
+
+```json
+{"name":"extract_by_selector","arguments":{"url":"https://example.com/","css_selector":"a","attributes":["text","href"],"wait_for_selector":"body","delay_seconds":1}}
+{"name":"md","arguments":{"url":"https://example.com/","filter_type":"fit","wait_for_selector":"body","wait_timeout_ms":10000}}
+```
+
+待機を指定すると古いHTMLキャッシュを読まずに取得し、取得結果のキャッシュと文書保存は
+継続します。応答に `wait` と `cache_read: false` を含めます。`md` では
+`cache_revision` の値にかかわらずこの規則を適用します。指定なし、または追加待機0のみなら
+従来の取得経路を使います。保存済み文書の読み出しに待機は不要です。
+
+`md` の待機はraw/fit/bm25で利用できます。llmとの併用は取得前に明確なエラーを返します。
+raw/fitの生成条件は既存バックエンドに合わせ、bm25は取得後に段落と周辺文脈を選びます。
+`raw:` HTMLではバックエンドがブラウザーを省略する場合があるため、追加待機にも
+`wait_for_selector` が必要です。CSS待機の時間切れは `wait_timeout`、正常な抽出結果0件は
+通常の成功応答として区別します。
+
+## 引数エラーからの修正
+
+不正な引数は `invalid_arguments` として、`parameter_path`、違反した `constraint`、
+未知のキーなら `unknown_parameters` と `allowed_parameters`、不足なら
+`missing_parameters` を返します。型や上限・下限違反にも対象項目と制約を添えます。
+入力値そのものは転載せず、診断のキー一覧は件数・長さを制限します。
+例えば `md` に `limit` を渡すと、そのキー名を通知するので、返却文字数を指定したい場合は
+`chunk_size` に修正できます（単位は文字数）。
 
 ## PDF・画像
 
@@ -154,12 +215,15 @@ ChatGPT用には `stdio_http_bridge.py` を既存
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --artifacts --extraction
+.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --followup
 ```
 
 検証はページ・PDFを実際に取得します。全文再構成、HTTP/stdio共通カタログ、同じ文書の
 読み出し、成果物のハッシュと認可、抽出結果とエラー通知を確認し、本文やURLトークンは
 表示しません。実際のChatGPT画面からの呼び出しとは区別します。
 フィクスチャ試験では大きな日本語文書や、プロキシ障害時のログも検証します。
+`--followup` は自己完結した遅延DOMを実際のバックエンドで描画し、同時属性取得、
+両抽出ツールとraw/fit/bm25の待機、時間切れ、引数修正情報、無期限保持の通知を確認します。
 
 主な設定: `CRAWL4AI_CONTENT_DIR`、`CRAWL4AI_PUBLIC_BASE_URL`、
 `CRAWL4AI_DISABLED_TOOLS`（既定execute_js）、従来の `CRAWL4AI_AUTH_FILE`・

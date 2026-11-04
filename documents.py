@@ -40,7 +40,8 @@ def document_view(store, identifier: str, *, offset=0, chunk_size=10000, mode="c
     text = doc["text"]
     result = {"document_id": identifier, "kind": doc["kind"], "source_url": doc["source_url"],
               "total_chars": len(text), "stored_at": doc["stored_at"],
-              "last_seen_at": doc["last_seen_at"], "offset_unit": "unicode_characters"}
+              "last_seen_at": doc["last_seen_at"], "expires_at": None,
+              "offset_unit": "unicode_characters"}
     outline = headings(text) if mode == "outline" or section_id else []
     if mode == "outline":
         selected = outline[heading_offset:heading_offset+heading_limit]

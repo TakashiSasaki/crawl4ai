@@ -38,12 +38,12 @@ response returned 10,000, its outline exposed 127 headings, and BM25 selected
 three paragraph matches with neighboring context. These are observations, not
 fixed expectations for the future contents of a live page.
 
-## Geminiからの追加提案に対する作業計画（2026-11-04、未実装）
+## Geminiからの追加提案に対する作業計画と実装結果（2026-11-04）
 
 ### 現行版との照合
 
 稼働中のMCPをinitializeし、tools/listとソースを確認した時点のバージョンは
-`0.9.5+local.bb1c6aa31d3b`。以下は実装前の計画であり、対応済み機能の一覧ではない。
+`0.9.5+local.bb1c6aa31d3b`。以下は採用時の計画。実装・検証の結果は末尾に記載する。
 
 | 提案 | 現行版で確認した状態 | 方針 |
 | --- | --- | --- |
@@ -132,3 +132,26 @@ unittest・pip checkを実行する。説明文だけの変更には不要な動
 既存のバージョン表記を維持してHTTPサービスへ反映し、稼働中のtools/listを再確認する。
 ChatGPTは既存トンネル、Geminiなどは直接HTTPを使い、クライアントのツール定義も更新する。
 この計画文書の保存のみではサービスを再起動しない。
+
+### 実装・検証結果
+
+第1〜3段階を実装した。入力値を転載しない構造化引数エラー、テスト済みの表抽出例、
+`expires_at: null`と`document_not_found`、複数属性の同時取得、CSSと追加秒数の待機を追加した。
+既存の引数・属性値・保存済みID・読み取り専用の注釈は維持している。
+
+既存29件と追加11件、計40件のテストが成功し、pip checkとスキル検証も成功した。
+本番反映前の候補サービスを別ポート・一時保存領域で起動し、実際のバックエンドと
+既存stdioブリッジを使って`verify.py --check-stdio --followup`を実行した。
+自己完結したHTMLの遅延DOMで、待機前0件→待機後2件の同時属性取得、両抽出ツール、
+raw/fit/bm25、追加待機、時間切れ、引数修正情報、未発見文書の案内を確認した。
+詳細な実行結果は無視対象の`verification/followup-*-tests.log`と
+`verification/followup-candidate-acceptance.json`に保存する。
+
+実装時にv0.9.5は`raw:` HTMLをブラウザーなしで処理すると追加待機を無視することを確認した。
+そのため`raw:`で追加待機だけを指定する要求は明確なエラーにし、CSSセレクタの併用を案内する。
+HTTP(S)ページの追加待機のみの指定は利用できる。fitは上流と同じ
+`PruningContentFilterLXML`の既定値を使う。上流バックエンドやその設定の変更は不要。
+
+最終反映では既存文書の読み出しを確認し、HTTPサービスだけを更新する。
+本番HTTPSと既存stdioブリッジの結果は`verification/followup-live-acceptance.json`に保存し、
+本番確認用の本文・成果物トークン・認証情報をGitへ追加しない。

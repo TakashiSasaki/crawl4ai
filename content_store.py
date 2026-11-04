@@ -14,6 +14,17 @@ import sqlite3
 from urllib.parse import urlencode
 
 
+class DocumentNotFound(ValueError):
+    code = "document_not_found"
+
+    def __init__(self):
+        super().__init__(
+            "Document not found. Documents have no automatic expiry. Re-run the original retrieval "
+            "tool with its original URL/arguments to obtain an ID from this server. "
+            "The source URL cannot be recovered from the ID alone."
+        )
+
+
 class ContentStore:
     def __init__(self, root: Path, public_base: str):
         self.root = root
@@ -70,7 +81,7 @@ class ContentStore:
         with self.connect() as db:
             row = db.execute("SELECT * FROM documents WHERE id=?", (identifier,)).fetchone()
         if row is None:
-            raise ValueError("Document not found. Use a document_id returned by this server.")
+            raise DocumentNotFound()
         return dict(row)
 
     def token(self, identifier: str) -> str:

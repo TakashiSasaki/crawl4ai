@@ -13,6 +13,7 @@ import logging
 import re
 import time
 import uuid
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from jsonschema import Draft202012Validator, ValidationError
@@ -22,6 +23,8 @@ import soupsieve
 
 from content_store import ContentStore
 from documents import bm25_context, document_view
+from page_fetch import WAIT_PROPERTIES, crawl_arguments, first_page, page_markdown, pop_wait_options, wait_failure
+from tool_errors import ToolFailure, argument_failure
 
 LOGGER = logging.getLogger("crawl4ai_http.operations")
 REQUEST_META = ContextVar("request_meta", default=None)
@@ -39,12 +42,14 @@ VIEW_PROPERTIES = {
     "heading_offset": {"type": "integer", "minimum": 0, "default": 0},
     "heading_limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
 }
-
-
-class ToolFailure(ValueError):
-    def __init__(self, message: str, code="invalid_arguments"):
-        super().__init__(message)
-        self.code = code
+RETENTION_DESCRIPTION = " Saved document IDs have no automatic expiry or eviction and survive service restarts while storage is retained; expires_at is null."
+ARRAY_EXTRACTION_EXAMPLE = {
+    "type": "array", "x-selector": "table tr:has(td)",
+    "items": {"type": "object", "properties": {
+        "title": {"type": "string", "x-selector": "td:first-of-type"},
+        "url": {"type": "string", "x-selector": "a", "x-attribute": "href"},
+    }, "required": ["title"]},
+}
 
 
 def prune_schema(value):
@@ -82,6 +87,8 @@ def annotate_tool_effects(tool):
     annotations = tool.annotations or t.ToolAnnotations()
     tool.annotations = annotations.model_copy(deep=True, update=hints)
     tool.description = explanation + " " + (tool.description or "")
+    if tool.name in READ_ONLY_TOOLS - {"pdf", "screenshot"}:
+        tool.description += RETENTION_DESCRIPTION
     return tool
 
 
@@ -95,15 +102,20 @@ def extra_tool(name, description, properties, required):
 
 def new_tools():
     return [
-        extra_tool("read_document", "Read a stored document without fetching its URL again. Content uses Unicode character offsets. mode=outline lists H1-H3 with section IDs; section_id reads one section. Follow next_offset until has_more=false.",
+        extra_tool("read_document", "Read a stored document without fetching its URL again. Content uses Unicode character offsets. mode=outline lists H1-H3 with section IDs; section_id reads one section. Follow next_offset until has_more=false. If document_not_found is returned, repeat the original retrieval request; the URL cannot be reconstructed from the ID alone.",
                    {"document_id": {"type": "string"}, **VIEW_PROPERTIES}, ["document_id"]),
-        extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. Results are paginated; large results are stored for read_document. No model credentials required.",
+        extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. Use attributes=[\"text\",\"href\"] for title/absolute-URL pairs in one fetch. Optional CSS wait_for_selector and delay_seconds support dynamic content. Results are paginated; large results are stored for read_document. No model credentials required.",
                    {"url": {"type": "string"}, "css_selector": {"type": "string", "minLength": 1},
                     "attribute": {"type": "string"}, "include_html": {"type": "boolean", "default": False},
+                    "attributes": {"type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": True,
+                                   "items": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z_:][A-Za-z0-9_.:-]*$"},
+                                   "description": "Return dictionaries, e.g. [text, href], from the same elements in one fetch. text means readable text; missing attributes are null. href/src are resolved using the final page URL and HTML base. Cannot combine with attribute or include_html=true."},
+                    **copy.deepcopy(WAIT_PROPERTIES),
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}, ["url", "css_selector"]),
-        extra_tool("extract_json", "Extract structured data using JSON Schema with CSS annotations. For example: {type:'object',properties:{title:{type:'string','x-selector':'h1'}}}. x-attribute selects an attribute; arrays use x-selector for repeated elements. Output is validated against the schema. No LLM call is made.",
+        extra_tool("extract_json", "Extract structured data using JSON Schema with CSS annotations. Put x-selector on the array schema to select repeated rows, and field selectors inside items. Example: " + json.dumps(ARRAY_EXTRACTION_EXAMPLE, separators=(",", ":")) + ". Header-only rows are excluded; missing optional fields are omitted. x-attribute selects an attribute. Output is validated against the schema. No LLM call is made.",
                    {"url": {"type": "string"}, "json_schema": {"type": "object"},
+                    **copy.deepcopy(WAIT_PROPERTIES),
                     "base_selector": {"type": "string", "default": "body"}}, ["url", "json_schema"]),
     ]
 
@@ -119,6 +131,7 @@ def tool_schema(tool):
             if old in props:
                 props[new] = props.pop(old)
         props.update(copy.deepcopy(VIEW_PROPERTIES))
+        props.update(copy.deepcopy(WAIT_PROPERTIES))
         props.update({
             "score_ratio": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.3,
                             "description": "BM25: retain matches scoring at least this fraction of the best score."},
@@ -126,7 +139,7 @@ def tool_schema(tool):
                             "description": "BM25: maximum matching paragraphs before adding neighbors."},
             "context_paragraphs": {"type": "integer", "minimum": 0, "maximum": 5, "default": 1},
         })
-        result.description = "Fetch Markdown with bounded output. Default returns at most 10000 Unicode characters plus document_id and next_offset. Use mode=outline for H1-H3, read_document for more, or section_id for a section. BM25 matches full paragraphs and includes configurable neighbors. cache_revision is a revision string, not a boolean bypass flag."
+        result.description = "Fetch Markdown with bounded output. Default returns at most 10000 Unicode characters plus document_id and next_offset. Use mode=outline for H1-H3, read_document for more, or section_id for a section. BM25 matches full paragraphs and includes configurable neighbors. cache_revision is a revision string, not a boolean bypass flag. Optional CSS wait_for_selector and delay_seconds support raw/fit/bm25 only; waiting forces fresh content and cache writes, regardless of cache_revision. wait_timeout_ms requires a selector; llm with waiting is rejected."
     elif tool.name == "html":
         props.update({key: copy.deepcopy(VIEW_PROPERTIES[key]) for key in ("chunk_size", "offset")})
         result.description = "Fetch processed HTML with bounded output. Continue using document_id and read_document; use extract_by_selector or extract_json for structured extraction."
@@ -208,6 +221,13 @@ class AgentService:
         check_result(result)
         return result
 
+    async def rendered_page(self, url, wait, *, markdown_filter=None):
+        try:
+            payload = check_result(await self.upstream_call("crawl", crawl_arguments(url, wait, markdown_filter=markdown_filter)))
+        except ToolFailure as error:
+            raise wait_failure(error, wait) from None
+        return first_page(payload)
+
     async def list_tools(self, request):
         result = await self.upstream.request(request, t.ListToolsResult)
         result.tools = [tool_schema(tool) for tool in result.tools if tool.name not in self.disabled_tools]
@@ -247,8 +267,7 @@ class AgentService:
                 try:
                     Draft202012Validator(tools[name].inputSchema).validate(args)
                 except ValidationError as error:
-                    field = ".".join(map(str,error.absolute_path)) or "arguments"
-                    raise ToolFailure(f"Invalid {field}: {error.validator} constraint failed.") from None
+                    raise argument_failure(error) from None
             result = await self.execute(name, args)
             if result.isError:
                 code = "backend_error"
@@ -261,7 +280,8 @@ class AgentService:
             raise
         except (ToolFailure, ValueError) as error:
             code = getattr(error, "code", "invalid_arguments")
-            result = json_result({"error": {"code": code, "message": str(error)[:1500]},
+            result = json_result({"error": {"code": code, "message": str(error)[:1500],
+                                            **getattr(error, "details", {})},
                                   "operation_id": operation_id}, error=True)
             size = len(result.model_dump_json())
             return result
@@ -286,6 +306,7 @@ class AgentService:
         view = {key: args.pop(key) for key in VIEW_PROPERTIES if key in args} if name in ("md", "html", "ask") else {}
         source_url = args.get("url")
         if name == "md":
+            wait = pop_wait_options(args)
             filtering = args.pop("filter_type", "fit")
             query = args.pop("query", None)
             revision = args.pop("cache_revision", "0")
@@ -293,12 +314,21 @@ class AgentService:
                          "context_paragraphs": args.pop("context_paragraphs", 1)}
             if filtering == "bm25" and (not isinstance(query, str) or not query.strip()):
                 raise ToolFailure("BM25 requires a non-empty query.")
-            payload = check_result(await self.upstream_call("md", {**args, "f": "raw" if filtering == "bm25" else filtering,
-                                                                       "q": query, "c": revision}))
-            if not isinstance(payload, dict) or not isinstance(payload.get("markdown"), str):
-                raise ToolFailure("Backend returned no Markdown.", "invalid_backend_result")
-            text = payload["markdown"]
+            if wait is not None:
+                if filtering not in {"raw", "fit", "bm25"}:
+                    raise ToolFailure("Waiting supports filter_type raw, fit or bm25; llm with waiting is not supported.",
+                                      details={"parameter_path": ["filter_type"]})
+                row = await self.rendered_page(source_url, wait, markdown_filter="raw" if filtering == "bm25" else filtering)
+                text = page_markdown(row, filtering)
+            else:
+                payload = check_result(await self.upstream_call("md", {**args, "f": "raw" if filtering == "bm25" else filtering,
+                                                                           "q": query, "c": revision}))
+                if not isinstance(payload, dict) or not isinstance(payload.get("markdown"), str):
+                    raise ToolFailure("Backend returned no Markdown.", "invalid_backend_result")
+                text = payload["markdown"]
             metadata = {"filter_type": filtering}
+            if wait is not None:
+                metadata.update(wait=wait, cache_read=False)
             if filtering == "bm25":
                 text, details = bm25_context(text, query, **selection)
                 metadata.update(details)
@@ -344,6 +374,10 @@ class AgentService:
         return result
 
     async def extract(self, name, args):
+        wait = pop_wait_options(args)
+        if "attributes" in args and ("attribute" in args or args.get("include_html")):
+            raise ToolFailure("attributes cannot be combined with attribute or include_html=true.",
+                              details={"parameter_path": ["attributes"]})
         # Reject invalid extraction instructions before fetching a page.
         try:
             if name == "extract_json":
@@ -355,12 +389,20 @@ class AgentService:
             raise
         except Exception:
             raise ToolFailure("Invalid CSS selector.") from None
-        payload = check_result(await self.upstream_call("crawl", {"urls": [args["url"]]}))
-        try:
-            html = payload["results"][0]["html"]
-        except (KeyError, IndexError, TypeError):
+        row = await self.rendered_page(args["url"], wait)
+        html = row.get("html")
+        if not isinstance(html, str):
             raise ToolFailure("Backend returned no rendered HTML.", "invalid_backend_result") from None
         soup = BeautifulSoup(html, "html.parser")
+        base_url = row.get("redirected_url") or row.get("url") or args["url"]
+        base = soup.find("base", href=True)
+        if base:
+            try:
+                candidate = urljoin(base_url, base["href"])
+                if urlsplit(candidate).scheme in {"http", "https"}:
+                    base_url = candidate
+            except ValueError:
+                pass  # Malformed page metadata must not prevent extraction.
         try:
             if name == "extract_by_selector":
                 matches = soup.select(args["css_selector"])
@@ -368,6 +410,17 @@ class AgentService:
                 if offset > len(matches):
                     raise ToolFailure("offset exceeds the number of matching elements.")
                 def value(node):
+                    if "attributes" in args:
+                        fields = {}
+                        for key in args["attributes"]:
+                            value = node.get_text(" ", strip=True) if key == "text" else node.get(key.lower())
+                            if key.lower() in {"href", "src"} and isinstance(value, str):
+                                try:
+                                    value = urljoin(base_url, value)
+                                except ValueError:
+                                    pass
+                            fields[key] = value
+                        return fields
                     if args.get("attribute"):
                         return node.get(args["attribute"])
                     return str(node) if args.get("include_html") else node.get_text(" ", strip=True)
@@ -391,6 +444,8 @@ class AgentService:
             raise
         except Exception:
             raise ToolFailure("Invalid selector or extraction schema.") from None
+        if wait is not None:
+            result.update(wait=wait, cache_read=False)
         return json_result(self.bounded(result, source_url=args["url"]))
 
 
