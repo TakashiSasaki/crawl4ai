@@ -16,6 +16,9 @@ MCP catalog while repairing a connection.
   `/home/ubuntu/crawl4ai-service/sse_stdio_bridge.py`. Its contents are installed
   from the tracked `stdio_http_bridge.py`, now relaying to the local HTTP facade.
   Preserve the profile, ID, runtime credential reference and one owning poller.
+  The relay uses four worker threads and locked stdout writes. Preserve concurrent
+  request handling and JSON-RPC IDs; a blocking stdin-to-HTTP loop serializes
+  parallel agent calls and can create client timeouts.
 - Native upstream: authenticated `127.0.0.1:11235/mcp/sse`, Crawl4AI v0.9.5 at
   setup. The facade reads the full Bearer value from
   `/home/ubuntu/crawl4ai-service/.mcp-authorization` (0600). Keep it private.
@@ -107,6 +110,15 @@ dispatcher active=0 before restarting only `tunnel-client@crawl4ai.service`.
 Do not start a second poller. Verify polling/ready and actual local bridge calls.
 Refresh tools in ChatGPT/Gemini after schema changes. Local bridge and HTTPS
 checks are not independent evidence of a new ChatGPT UI call.
+When a connected Crawl4ai plugin is available, discover its actual tool schema
+and use a bounded call to qualify that path as described in
+[log-analysis.md](log-analysis.md). Tool metadata can remain cached after the
+server has changed; refresh the client before concluding that discovery failed.
+
+Skill/documentation-only updates do not require redeploying the service. Record
+the last loaded application revision separately from a newer documentation HEAD;
+do not claim that a docs-only SHA is the running build or restart supervisors
+solely to update that label. Recheck the build identity when code is deployed.
 
 Rollback restores the previous stdio bridge/HTTP code under the same supervisors,
 while retaining data and signing keys. Preserve token redaction whenever artifact

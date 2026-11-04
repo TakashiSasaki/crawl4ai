@@ -99,3 +99,14 @@ delivery were observed, followed by a successful cache write after the ownership
 repair. This establishes that flow at that time; it does not verify every exposed
 tool. In the inspected v0.9.5 implementation `ask` retrieves bundled code/docs
 with BM25, without calling an LLM.
+
+The 2026-11-04 facade acceptance also included actual calls through the connected
+Crawl4ai plugin, correlated with the existing tunnel's initialized server and
+dispatch/delivery state. A Matsuyama Markdown result reported 424,954 total
+characters, returned 10,000 and set has_more=true; PDF returned a download URL,
+31,939-byte size and page_count=1 without Base64. These are dated observations,
+not permanent size/content expectations. Private summaries are in the facade
+repository's ignored `verification/agent-connected-plugin-acceptance.json`,
+`agent-final-tunnel-state.json` and `agent-restart-acceptance.json`.
+The restart check confirmed that saved document IDs, the artifact signing key
+and the same protected download URL survived an HTTP service restart.

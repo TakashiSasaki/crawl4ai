@@ -1,4 +1,4 @@
 interface:
   display_name: "Crawl4AI Service"
-  short_description: "Deploy and maintain Crawl4AI Docker, cache, and MCP"
-  default_prompt: "Use $crawl4ai-service to set up or repair my Crawl4AI Docker service and verify persistent caching and MCP calls."
+  short_description: "Maintain Crawl4AI MCP, logs, documents and artifacts"
+  default_prompt: "Use $crawl4ai-service to diagnose or maintain my Crawl4AI MCP service and verify useful results through its configured client paths."

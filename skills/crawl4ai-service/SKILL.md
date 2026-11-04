@@ -1,6 +1,6 @@
 ---
 name: crawl4ai-service
-description: Maintain a self-hosted Crawl4AI Docker service, persistent cache, ChatGPT tunnel, and direct HTTP MCP adapter. Use for deployment or connection diagnosis, not ordinary crawling through an already working tool.
+description: Maintain or diagnose self-hosted Crawl4AI and its agent MCP facade, including service logs and ChatGPT/direct HTTP connections. Not for ordinary page retrieval.
 ---
 
 # Crawl4AI Service
@@ -14,6 +14,9 @@ tunnel; adding or maintaining HTTP access does not imply replacing that tunnel.
 For this host's bounded Markdown, saved documents, artifact URLs and extraction
 tools, use the common facade on both paths. Do not restore the native unbounded
 catalog or bypass semantic error handling when repairing a connection.
+For Gemini/ChatGPT log review, stale tool definitions or end-to-end acceptance,
+read [log-analysis.md](references/log-analysis.md). It distinguishes transport
+success, backend execution and the result actually available to the agent.
 
 ## Deploy with the installed image's identity
 
@@ -30,8 +33,8 @@ catalog or bypass semantic error handling when repairing a connection.
   signing across workers/restarts. Do not print resolved Compose environment.
 - Use the requested shared memory and restart policy. This deployment used 1 GiB
   and `unless-stopped`. A tunnel-only host listener can be bound to
-  `127.0.0.1:11235`; keep it private behind any HTTP adapter. A manually stopped container is
-  not restarted by `unless-stopped` just because the host reboots.
+  `127.0.0.1:11235`; keep it private behind any HTTP adapter. A manually stopped
+  container is not restarted by `unless-stopped` just because the host reboots.
 - Grant the actual application UID write access to the mounted cache directory
   and its SQLite auxiliary files. Keep any host-user access deliberate. Numeric
   ownership on the host may display as an unrelated host account name.
@@ -81,7 +84,9 @@ of a missing tunnel ID; honor an explicit user checkpoint before connecting.
 
 The observed tunnel-client 0.0.18 accepted Streamable HTTP or stdio targets,
 while Crawl4AI exposed legacy SSE. Inspect current transports before choosing an
-adapter; reuse the existing SSE-to-stdio bridge on this host when appropriate.
+adapter for a new installation. On this host the historical bridge filename
+now contains the stdio-to-HTTP relay for the common facade; do not replace it
+with the former raw SSE relay.
 The inspected v0.9.5 `ask` searches bundled documentation/code with BM25 and
 does not call a model. Features that actually use an LLM need their own provider
 configuration; do not provision model credentials merely to connect MCP.
