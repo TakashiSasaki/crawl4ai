@@ -1,101 +1,113 @@
-# Direct Streamable HTTP MCP on this host
+# Common agent facade and direct HTTP on this host
 
-The operator requested two concurrent paths: ChatGPT through its existing
-Secure MCP Tunnel, and other agents through direct HTTP. Do not replace or
-disable the ChatGPT tunnel when maintaining this endpoint.
+ChatGPT keeps its existing Secure MCP Tunnel. Other agents use direct HTTP.
+Both now use one agent facade: do not revert one path to the native unbounded
+MCP catalog while repairing a connection.
 
-## Runtime and ownership
+## Owners and retained data
 
-- Public MCP: `https://crawl4ai.moukaeritai.work/mcp` (Streamable HTTP, stateless,
-  JSON responses). The root page reports its endpoint and transport.
-- Source: `/data/crawl4ai-mcp/main`; shared bare Git storage:
-  `/data/crawl4ai-mcp/.bare`. GitHub remote is `github`, fetch scope `main` only.
-  Private repository: `https://github.com/TakashiSasaki/crawl4ai-mcp`.
-- Python: `/data/crawl4ai-mcp/main/.venv/bin/python`.
-- Supervisor: systemd user `crawl4ai-mcp-http.service`, enabled, bound to
-  `127.0.0.1:8784`. Tracked unit: `deploy/crawl4ai-mcp-http.service`.
-- Caddy: `/home/ubuntu/caddy/Caddyfile` imports
-  `/data/crawl4ai-mcp/main/deploy/Caddyfile`; reload the existing `caddy.service`
-  after validation. Do not replace other site blocks.
-- Upstream: existing `http://127.0.0.1:11235/mcp/sse`, Crawl4AI v0.9.5 at setup.
-  Keep this Docker port on loopback; the adapter does not publish REST/admin.
-- Authorization: existing private
-  `/home/ubuntu/crawl4ai-service/.mcp-authorization` (full Bearer value, mode
-  0600). The adapter reads it on each operation; no token is sent to HTTP clients.
-- Cache: the backend's existing `/home/ubuntu/.crawl4ai_cache`. The adapter adds
-  no second cache and does not delete or maintain this DB.
-- Build identity: `0.9.5+local.<short-sha>[.dirty]`, based on
-  `upstream-version.txt`. Compare `/healthz`, MCP `serverInfo.version` and the
-  startup log after deploying a committed revision.
+- Public MCP: `https://crawl4ai.moukaeritai.work/mcp` (Streamable HTTP, JSON).
+- Source: `/data/crawl4ai-mcp/main`, shared bare storage `.bare` in its parent.
+  Private GitHub: `https://github.com/TakashiSasaki/crawl4ai-mcp`; remote `github`,
+  fetch scope `main` only. Follow `/data/AGENTS.md` for worktrees.
+- User service `crawl4ai-mcp-http.service` binds `127.0.0.1:8784`.
+  Python is `.venv/bin/python` in that source worktree.
+- Existing tunnel's stdio command still uses
+  `/home/ubuntu/crawl4ai-service/sse_stdio_bridge.py`. Its contents are installed
+  from the tracked `stdio_http_bridge.py`, now relaying to the local HTTP facade.
+  Preserve the profile, ID, runtime credential reference and one owning poller.
+- Native upstream: authenticated `127.0.0.1:11235/mcp/sse`, Crawl4AI v0.9.5 at
+  setup. The facade reads the full Bearer value from
+  `/home/ubuntu/crawl4ai-service/.mcp-authorization` (0600). Keep it private.
+- Upstream cache: `/home/ubuntu/.crawl4ai_cache`, owned by the actual container
+  worker UID. Do not open its SQLite from the host's different UID.
+- Facade snapshots/artifacts: `/home/ubuntu/.local/share/crawl4ai-mcp`, owned by
+  ubuntu. Preserve `content.sqlite3`, `artifacts/` and `.download-key` together.
+  No automatic expiry/eviction. Stored/last-seen timestamps describe snapshot
+  capture, not proof of a new origin fetch.
+- Build identity: `0.9.5+local.<short-sha>[.dirty]` from `upstream-version.txt`
+  and Git; compare startup, `/healthz` and MCP initialize after deployment.
 
-The bundled skill under `skills/crawl4ai-service/` is versioned with this
-adapter. Keep it synchronized with the installed skill. Never stage the whole
-`~/.codex` checkout to publish a skill update.
+The installed skill and `skills/crawl4ai-service/` in this repository must match.
+Never stage the entire unrelated `~/.codex` checkout to publish skill changes.
 
-## Protocol and access boundaries
+## Agent-facing behavior
 
-The adapter forwards MCP tools, resource lists/templates and reads to the
-authenticated SSE service rather than regenerating the REST tool catalog.
-Preserve input schemas, annotations, cursors, `_meta`, rich content,
-structuredContent, tool errors and JSON-RPC error codes. In SDK 1.30.0 low-level
-inbound models retain `id` and `jsonrpc` as extra fields: remove only that wire
-envelope before `ClientSession.send_request` creates its upstream envelope.
+Read the owning README for complete schemas/examples. Relevant invariants:
 
-Each operation uses its own initialized SSE session. This isolates concurrent
-callers and makes the next operation reconnect after a failure. Do not add
-automatic retries of tool calls: tools such as `execute_js` need not be
-idempotent. Default limits are four concurrent operations, five seconds waiting
-for a slot, ten seconds to connect and 120 seconds total per operation.
+- `md` defaults to 10,000 Unicode characters; `chunk_size` is capped at 20,000.
+  `read_document(document_id, offset, chunk_size)` reads the same stored text
+  without another backend call. Reconstruct all chunks before parsing stored
+  JSON. `mode=outline` exposes H1-H3/section IDs; `section_id` reads that section.
+- Public names are `filter_type`, `query`, `cache_revision`; old `f/q/c` still
+  work internally. `cache_revision` is the upstream revision string, not a
+  boolean cache-bypass switch. Conflicting aliases fail explicitly.
+- BM25 uses raw Markdown, paragraph matches and configurable neighbor context.
+  `score_ratio`, `max_results`, `context_paragraphs` tune it; snapshot pagination
+  follows filtering. Japanese uses character bigrams as well as Latin tokens.
+- `pdf`/`screenshot` return artifact metadata and a protected download URL.
+  Raw data appears only with `include_base64=true`. PDF has page_count.
+- Artifact URLs are bearer capabilities with stable HMAC tokens. They work
+  outside the MCP IP list but require the per-object token. Caddy must redact
+  tokens from both access and error logs. Do not copy tokens into evidence.
+- `extract_by_selector` uses CSS; `extract_json` uses JSON Schema with
+  `x-selector` and `x-attribute` annotations. A plain JSON Schema cannot infer
+  selectors. Extraction fetches through the existing backend `crawl`, not a
+  new unrestricted HTTP client; external/dynamic schema references are rejected.
+- `execute_js` is hidden and direct calls fail while the backend flag is off.
+  Keep `CRAWL4AI_DISABLED_TOOLS` aligned with actual backend configuration.
+  Deprecated output_path and hooks.code are removed from public schemas.
+- Upstream may put HTTP errors in ordinary text with isError=false. The facade
+  normalizes these and success:false into actual MCP errors. Never count HTTP
+  200 alone as successful tool execution. `ask` is bundled docs/code retrieval,
+  not an LLM call. Do not provision model credentials to make it work.
+- Each upstream operation has its own SSE session, bounded timeout/concurrency,
+  and no automatic tool-call replay. Unrelated resources and rich results retain
+  their native MCP representation. Drop only the inbound id/jsonrpc envelope
+  before the SDK assigns its own upstream ID; preserve request/result metadata.
 
-Caddy applies the same IP policy as the existing SearXNG and X-Scraper endpoints:
-Google official network ranges require a `Google*` User-Agent; the host,
-loopback and `133.71.0.0/16` are trusted without that UA. Other MCP/health clients
-are disconnected. "No authentication" is the client configuration only within
-this network policy. An arbitrary client outside it is not yet authorized.
-Inspect the tracked Caddy snippet when adding a specific new client.
+## Public proxy and logging
 
-The root page is public, OAuth discovery returns 404, and all other routes are
-404. The adapter validates MCP Host/Origin. Preserve the operator's existing
-Fail2Ban all-port blocking policy and ISP exemptions; an HTTP deployment is not
-authorization to change them.
+Caddy's root config imports the tracked site's `deploy/Caddyfile` and imports
+`deploy/caddy-log-redaction.caddy` inside its global options. Access-log skipping
+alone does not protect URL tokens: Caddy retains original URIs in error events.
+The global query filter masks `token` there. The artifact route uses an explicit
+`route` so Authorization is set before removing token from the upstream URI.
+Its standard Authorization header is redacted by Caddy. Retain both protections.
 
-## Verify the actual boundary
+MCP still allows Google official IPs plus Google* UA, and existing trusted
+host/loopback/research networks. Root is public; artifact downloads require their
+token. REST/admin/native SSE are not exposed. Preserve Fail2Ban all-port bans
+and existing ISP exemptions. No empty GET SSE subscription is opened: GET is
+405 and HEAD is a lightweight 200 (within the existing MCP network policy).
+
+Operation logs record only operation ID, tool, outcome, error code, elapsed time
+and response size. Do not add arguments, content, authorization or download URLs.
+Client disconnection from the former empty SSE subscriptions produced Caddy
+broken-pipe noise; do not mistake that for backend tool execution failure.
+
+## Qualify and deploy
 
 ```sh
 cd /data/crawl4ai-mcp/main
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python -m pip check
-curl --fail http://127.0.0.1:8784/healthz
-.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio
-systemctl --user status crawl4ai-mcp-http.service tunnel-client@crawl4ai.service --no-pager
+.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --artifacts --extraction
 ```
 
-`verify.py` does an actual crawl of `https://example.com/` by default. It compares
-the HTTP and existing stdio catalogs against the native SSE catalog, then calls
-`md` concurrently through HTTP and stdio. The fixture suite covers rich results,
-MCP errors, pagination, auth failures/rotation, timeouts, concurrency limits,
-recovery and Host/Origin restrictions. Credentials and result bodies stay out of
-tracked evidence. Local `verification/` is ignored.
+Fixture tests include 180k+ Japanese/emoji reconstruction, saved section reads,
+artifact bytes/auth/persistence, schema/extraction correctness, metadata/error
+parity, and a separate Caddy instance testing token redaction during a proxy
+failure. Live verify performs a few real crawls and PDF generation; it prints
+metadata only. Keep raw evidence under ignored private `verification/`.
 
-`/healthz` proves adapter liveness, not upstream tool success. Native SSE success
-and the stdio bridge check are not new ChatGPT acceptance evidence. Inspect
-existing tunnel health (`/health?details=true` through its health URL file) for
-polling, dispatch and delivery. Attribute a later real ChatGPT result separately.
+Prepare/validate Caddy imports and the HTTP service first. Install the tracked
+stdio bridge to the existing path only after the facade passes acceptance. Check
+dispatcher active=0 before restarting only `tunnel-client@crawl4ai.service`.
+Do not start a second poller. Verify polling/ready and actual local bridge calls.
+Refresh tools in ChatGPT/Gemini after schema changes. Local bridge and HTTPS
+checks are not independent evidence of a new ChatGPT UI call.
 
-After Caddy publication, verify a certificate-validated HTTPS tool call and
-check that a non-trusted source cannot call `/mcp` even with forged Google UA or
-forwarded IP headers. Loopback `127.0.0.2` is outside this snippet's trusted IPs
-and can be used as a bounded local denial test while the public root remains
-reachable. Do not count HTTP 200 on the root or a HEAD probe as MCP acceptance.
-
-## Deploy or roll back only HTTP
-
-Install pinned `requirements.lock`, install the tracked user unit, reload the
-user manager and restart only `crawl4ai-mcp-http.service`. Validate Caddy before
-reloading. Preserve the existing tunnel PID/profile and Docker/cache mounts.
-
-For rollback remove only this site's import from Caddy, validate/reload, then
-disable/stop only `crawl4ai-mcp-http.service`. Keep source, the existing container,
-cache, tunnel and private credentials available. A TLS handshake immediately
-after first publication can precede certificate issuance; inspect Caddy's
-ACME progress rather than repeatedly restarting services.
+Rollback restores the previous stdio bridge/HTTP code under the same supervisors,
+while retaining data and signing keys. Preserve token redaction whenever artifact
+URLs remain usable. Do not delete cache or start a replacement tunnel to recover.

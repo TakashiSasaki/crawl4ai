@@ -11,6 +11,9 @@ runtime identity rather than copying the local deployment's UID or directories.
 For the parallel direct Streamable HTTP endpoint, read
 [direct-http.md](references/direct-http.md). ChatGPT continues to use the existing
 tunnel; adding or maintaining HTTP access does not imply replacing that tunnel.
+For this host's bounded Markdown, saved documents, artifact URLs and extraction
+tools, use the common facade on both paths. Do not restore the native unbounded
+catalog or bypass semantic error handling when repairing a connection.
 
 ## Deploy with the installed image's identity
 
@@ -79,5 +82,6 @@ of a missing tunnel ID; honor an explicit user checkpoint before connecting.
 The observed tunnel-client 0.0.18 accepted Streamable HTTP or stdio targets,
 while Crawl4AI exposed legacy SSE. Inspect current transports before choosing an
 adapter; reuse the existing SSE-to-stdio bridge on this host when appropriate.
-Treat model/API features such as `ask` separately from ordinary Markdown
-crawling: do not provision model credentials merely to connect the MCP transport.
+The inspected v0.9.5 `ask` searches bundled documentation/code with BM25 and
+does not call a model. Features that actually use an LLM need their own provider
+configuration; do not provision model credentials merely to connect MCP.

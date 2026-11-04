@@ -8,6 +8,20 @@ crawl4ai.moukaeritai.work {
 		}
 		format json
 	}
+	# Artifact tokens are bearer secrets. Omit access logs for this route;
+	# move the token to the standard redacted Authorization header and remove
+	# it from the upstream URI. The global redaction import also masks the
+	# original request URI retained in Caddy error records.
+	log_skip /artifacts/*
+	handle /artifacts/* {
+		route {
+			request_header Authorization "Bearer {query.token}"
+			uri query -token
+			reverse_proxy 127.0.0.1:8784 {
+				header_up Host {upstream_hostport}
+			}
+		}
+	}
 
 	handle / {
 		reverse_proxy 127.0.0.1:8784

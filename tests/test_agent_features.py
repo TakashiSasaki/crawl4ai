@@ -1,0 +1,251 @@
+import asyncio
+import base64
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from io import BytesIO
+import json
+from pathlib import Path
+import socket
+import tempfile
+import unittest
+from urllib.parse import urlsplit
+
+import httpx
+from mcp import ClientSession, StdioServerParameters, types as t
+from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
+from pypdf import PdfWriter
+
+from agent_tools import AgentService, validate_extraction_schema
+from content_store import ContentStore
+from documents import document_view, headings, bm25_context
+from server import Settings, create_app
+from test_transport import FixtureBackend, serve
+
+
+MARKDOWN = "# Overview\n\n" + ("日本語と😀の本文です。" * 16000) + "\n\n## History\n\nRetained history.\n\n### Detail\n\nMore context.\n\n# End\n\nLast paragraph."
+HTML = """<html><head><title>Fixture page</title></head><body>
+<h1>Products</h1><div class="product"><b class="name">Apple</b><span class="price">12</span><a href="/apple">more</a></div>
+<div class="product"><b class="name">Pear</b><span class="price">23</span><a href="/pear">more</a></div></body></html>"""
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQn8AAAAASUVORK5CYII=")
+
+
+class NativeBackend(FixtureBackend):
+    def __init__(self):
+        super().__init__()
+        writer=PdfWriter(); writer.add_blank_page(width=72,height=72)
+        output=BytesIO(); writer.write(output); self.pdf=output.getvalue()
+        self.markdown=MARKDOWN
+        url={"type":"string"}
+        self.tools=[t.Tool(name="md",inputSchema={"type":"object","properties":{
+            "url":url,"f":{"type":"string","enum":["raw","fit","bm25","llm"]},
+            "q":{"type":["string","null"]},"c":{"type":["string","null"]}},"required":["url"]}),
+            t.Tool(name="html",inputSchema={"type":"object","properties":{"url":url},"required":["url"]}),
+            t.Tool(name="ask",inputSchema={"type":"object"}),
+            *[t.Tool(name=name,inputSchema={"type":"object","properties":{"url":url,
+                "output_path":{"type":["string","null"],"deprecated":True,"description":"REMOVED in 0.9.0"}},"required":["url"]})
+              for name in ("pdf","screenshot")],
+            t.Tool(name="execute_js",inputSchema={"type":"object"}),
+            t.Tool(name="crawl",inputSchema={"type":"object","properties":{"urls":{"type":"array","items":url}},"required":["urls"]})]
+
+        async def list_tools(req):
+            self.requests.append(req)
+            return t.ServerResult(t.ListToolsResult(tools=self.tools))
+
+        async def call_tool(req):
+            self.requests.append(req)
+            name,args=req.params.name,req.params.arguments or {}
+            self.active+=1; self.max_active=max(self.max_active,self.active)
+            try:
+                await asyncio.sleep(0.05)
+            finally:
+                self.active-=1
+            if args.get("url")=="https://error.example/":
+                payload={"error":403,"detail":"Access denied by fixture"}
+            elif name=="md": payload={"url":args["url"],"markdown":self.markdown,"filter":args.get("f")}
+            elif name=="html": payload={"html":HTML,"success":True}
+            elif name=="crawl": payload={"success":True,"results":[{"success":True,"html":HTML}]}
+            elif name=="pdf": payload={"success":True,"pdf":base64.b64encode(self.pdf).decode()}
+            elif name=="screenshot": payload={"success":True,"screenshot":base64.b64encode(PNG).decode()}
+            elif name=="ask": payload=json.dumps({"doc_results":[{"text":"Fixture documentation","score":1.0}]})
+            else: payload={"error":403,"detail":"disabled"}
+            return t.ServerResult(t.CallToolResult(isError=False,content=[t.TextContent(type="text",text=json.dumps(payload))]))
+        self.server.request_handlers[t.ListToolsRequest]=list_tools
+        self.server.request_handlers[t.CallToolRequest]=call_tool
+
+
+class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp=tempfile.TemporaryDirectory(); self.root=Path(self.temp.name)
+        self.auth=self.root/"auth"; self.auth.write_text("Bearer fixture-only-secret"); self.auth.chmod(0o600)
+        self.backend=NativeBackend(); self.backend_context=serve(self.backend.app)
+        self.backend_port=await self.backend_context.__aenter__()
+        self.settings=Settings(auth_file=self.auth,storage_dir=self.root/"content",
+            upstream_sse_url=f"http://127.0.0.1:{self.backend_port}/mcp/sse",call_timeout=5)
+
+    async def asyncTearDown(self):
+        await self.backend_context.__aexit__(None,None,None); self.temp.cleanup()
+
+    @asynccontextmanager
+    async def facade(self):
+        sock=socket.socket(); sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
+        async with serve(create_app(replace(self.settings,port=port)),sock=sock):
+            async with httpx.AsyncClient(timeout=10) as client:
+                async with streamable_http_client(f"http://127.0.0.1:{port}/mcp",http_client=client) as (r,w,_):
+                    async with ClientSession(r,w) as session:
+                        await session.initialize(); yield session,port
+
+    async def test_large_unicode_document_reconstructs_without_refetch(self):
+        async with self.facade() as (session,_):
+            first=(await session.call_tool("md",{"url":"https://fixture.example/"})).structuredContent
+            self.assertEqual(len(first["content"]),10000); self.assertTrue(first["has_more"])
+            self.assertEqual(first["total_chars"],len(MARKDOWN))
+            before=len(self.backend.requests); pieces=[first["content"]]; offset=first["next_offset"]
+            while offset is not None:
+                part=(await session.call_tool("read_document",{"document_id":first["document_id"],"offset":offset})).structuredContent
+                pieces.append(part["content"]); offset=part["next_offset"]
+            self.assertEqual("".join(pieces),MARKDOWN)
+            self.assertEqual(len(self.backend.requests),before)
+
+    async def test_outline_and_section_selection_reuse_snapshot(self):
+        async with self.facade() as (session,_):
+            outline=(await session.call_tool("md",{"url":"https://fixture.example/","mode":"outline"})).structuredContent
+            self.assertNotIn("content",outline)
+            self.assertEqual([h["title"] for h in outline["headings"]],["Overview","History","Detail","End"])
+            before=len(self.backend.requests)
+            section=(await session.call_tool("read_document",{"document_id":outline["document_id"],"section_id":"s2"})).structuredContent
+            self.assertIn("Retained history",section["content"]); self.assertIn("More context",section["content"])
+            self.assertNotIn("Last paragraph",section["content"]); self.assertEqual(len(self.backend.requests),before)
+
+    async def test_descriptive_schema_legacy_aliases_and_disabled_tools(self):
+        async with self.facade() as (session,_):
+            catalog={tool.name:tool for tool in (await session.list_tools()).tools}
+            self.assertNotIn("execute_js",catalog)
+            md=catalog["md"].inputSchema["properties"]
+            self.assertTrue({"filter_type","query","cache_revision"}<=set(md))
+            self.assertTrue({"f","q","c"}.isdisjoint(md))
+            self.assertNotIn("output_path",catalog["pdf"].inputSchema["properties"])
+            await session.call_tool("md",{"url":"https://fixture.example/","f":"raw","c":"revision-2"})
+            native=[r for r in self.backend.requests if isinstance(r,t.CallToolRequest)][-1]
+            self.assertEqual(native.params.arguments["f"],"raw"); self.assertEqual(native.params.arguments["c"],"revision-2")
+            before=len(self.backend.requests)
+            result=await session.call_tool("execute_js",{"url":"https://fixture.example/","scripts":[]})
+            self.assertTrue(result.isError); self.assertEqual(len(self.backend.requests),before)
+            conflict=await session.call_tool("md",{"url":"https://fixture.example/","f":"fit","filter_type":"raw"})
+            self.assertTrue(conflict.isError)
+            removed=await session.call_tool("pdf",{"url":"https://fixture.example/","output_path":"/tmp/example.pdf"})
+            self.assertTrue(removed.isError)
+
+    async def test_backend_http_error_becomes_semantic_error_and_logs_no_arguments(self):
+        async with self.facade() as (session,_):
+            with self.assertLogs("crawl4ai_http.operations",level="INFO") as captured:
+                result=await session.call_tool("md",{"url":"https://error.example/"})
+            self.assertTrue(result.isError); self.assertEqual(result.structuredContent["error"]["code"],403)
+            self.assertIn("status=error",captured.output[0]); self.assertIn("error_code=403",captured.output[0])
+            self.assertNotIn("error.example",str(captured.output)); self.assertNotIn("Access denied",str(captured.output))
+
+    async def test_artifact_metadata_download_authorization_and_binary_opt_in(self):
+        async with self.facade() as (session,port):
+            for name,expected in [("pdf",self.backend.pdf),("screenshot",PNG)]:
+                result=await session.call_tool(name,{"url":"https://fixture.example/"})
+                self.assertFalse(result.isError)
+                value=result.structuredContent
+                self.assertNotIn("base64",value); self.assertNotIn(name,value)
+                self.assertEqual(value["size_bytes"],len(expected))
+                if name=="pdf": self.assertEqual(value["page_count"],1)
+                url=urlsplit(value["download_url"])
+                async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+                    response=await client.get(url.path+"?"+url.query)
+                    self.assertEqual(response.status_code,200); self.assertEqual(response.content,expected)
+                    self.assertIn("attachment",response.headers["content-disposition"])
+                    self.assertEqual((await client.get(url.path)).status_code,404)
+                    self.assertEqual((await client.get(url.path+"?token=wrong")).status_code,404)
+                opt=(await session.call_tool(name,{"url":"https://fixture.example/","include_base64":True})).structuredContent
+                self.assertEqual(base64.b64decode(opt["base64"]),expected)
+                self.assertEqual(value["artifact_id"],opt["artifact_id"])
+
+    async def test_bm25_retains_neighboring_paragraphs_and_maps_to_raw_fetch(self):
+        self.backend.markdown="Before context.\n\nRare astronomy discovery.\n\nAfter context.\n\nUnrelated shopping."
+        async with self.facade() as (session,_):
+            value=(await session.call_tool("md",{"url":"https://fixture.example/","filter_type":"bm25","query":"astronomy","max_results":1,"context_paragraphs":1})).structuredContent
+            self.assertIn("Before context",value["content"]); self.assertIn("After context",value["content"])
+            self.assertNotIn("shopping",value["content"])
+            native=[r for r in self.backend.requests if isinstance(r,t.CallToolRequest)][-1]
+            self.assertEqual(native.params.arguments["f"],"raw")
+
+    async def test_css_and_json_extraction_are_correct_and_remote_refs_rejected(self):
+        async with self.facade() as (session,_):
+            value=(await session.call_tool("extract_by_selector",{"url":"https://fixture.example/","css_selector":".product .name","limit":1})).structuredContent
+            self.assertEqual(value["items"],["Apple"]); self.assertEqual(value["next_offset"],1)
+            schema={"type":"array","x-selector":".product","items":{"type":"object","properties":{
+                "name":{"type":"string","x-selector":".name"},"price":{"type":"integer","x-selector":".price"},
+                "link":{"type":"string","x-selector":"a","x-attribute":"href"}},"required":["name","price"]}}
+            result=await session.call_tool("extract_json",{"url":"https://fixture.example/","json_schema":schema})
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent["data"],[{"name":"Apple","price":12,"link":"/apple"},{"name":"Pear","price":23,"link":"/pear"}])
+            before=len(self.backend.requests)
+            result=await session.call_tool("extract_json",{"url":"https://fixture.example/","json_schema":{"$ref":"https://evil.example/schema"}})
+            self.assertTrue(result.isError)
+            result=await session.call_tool("extract_by_selector",{"url":"https://fixture.example/","css_selector":"[invalid"})
+            self.assertTrue(result.isError)
+            self.assertEqual(len(self.backend.requests),before)
+
+    async def test_stdio_and_http_share_catalog_and_stored_documents(self):
+        async with self.facade() as (http,port):
+            value=(await http.call_tool("md",{"url":"https://fixture.example/","chunk_size":25})).structuredContent
+            command=StdioServerParameters(command="/usr/bin/python3",args=[str(Path(__file__).resolve().parents[1]/"stdio_http_bridge.py")],env={"CRAWL4AI_HTTP_BRIDGE_URL":f"http://127.0.0.1:{port}/mcp"})
+            async with stdio_client(command) as streams:
+                async with ClientSession(*streams) as stdio:
+                    await stdio.initialize()
+                    self.assertEqual((await stdio.list_tools()).model_dump(),(await http.list_tools()).model_dump())
+                    more=(await stdio.call_tool("read_document",{"document_id":value["document_id"],"offset":25,"chunk_size":30})).structuredContent
+                    self.assertEqual(more["content"],MARKDOWN[25:55])
+                    self.assertTrue((await stdio.call_tool("execute_js",{})).isError)
+                    results=await asyncio.gather(*[stdio.call_tool("md",{
+                        "url":f"https://fixture.example/parallel-{i}","chunk_size":20}) for i in range(2)])
+                    self.assertTrue(all(not item.isError for item in results))
+                    self.assertGreaterEqual(self.backend.max_active,2)
+
+    async def test_head_is_lightweight_and_get_does_not_open_idle_sse(self):
+        async with self.facade() as (_,port):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+                self.assertEqual((await client.head("/mcp")).status_code,200)
+                response=await client.get("/mcp",headers={"Accept":"text/event-stream"})
+                self.assertEqual(response.status_code,405)
+
+
+class PersistenceAndDocumentTests(unittest.TestCase):
+    def test_store_and_download_links_survive_reopen_without_expiry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); first=ContentStore(root,"https://fixture.example")
+            doc=first.put_document("saved text",kind="markdown")
+            artifact=first.put_artifact(b"data",mime_type="application/pdf",filename="page.pdf",metadata={})
+            second=ContentStore(root,"https://fixture.example")
+            self.assertEqual(second.get_document(doc)["text"],"saved text")
+            path,_=second.resolve_artifact(artifact["artifact_id"],first.token(artifact["artifact_id"]))
+            self.assertEqual(path.read_bytes(),b"data")
+            with self.assertRaises(ValueError): second.resolve_artifact("../.download-key","bad")
+
+    def test_markdown_outline_ignores_code_fences_and_preserves_section_boundaries(self):
+        value="# First\n\n```\n## Fake\n```\n\n## Child\n\ntext\n\n# Second\n"
+        result=headings(value)
+        self.assertEqual([h["title"] for h in result],["First","Child","Second"])
+        self.assertEqual(result[0]["end"],result[2]["start"])
+
+    def test_large_structured_response_is_stored_and_reconstructable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=ContentStore(Path(directory),"https://fixture.example")
+            original={"records":["😀"*20000]}
+            value=AgentService(None,store).bounded(original)
+            self.assertTrue(value["has_more"])
+            self.assertEqual(json.loads(store.get_document(value["document_id"])["text"]),original)
+
+    def test_bm25_japanese_and_invalid_inputs(self):
+        text="松山市の歴史を紹介します。\n\n道後温泉の観光案内です。\n\n近隣の交通情報。"
+        result,meta=bm25_context(text,"道後温泉",context_paragraphs=0,max_results=1)
+        self.assertIn("道後温泉",result); self.assertNotIn("交通",result)
+        with self.assertRaises(ValueError): bm25_context(text,"")
+        with self.assertRaises(ValueError): validate_extraction_schema({"$dynamicRef":"https://evil.example"})
+
+
+if __name__=="__main__": unittest.main()

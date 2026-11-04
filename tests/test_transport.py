@@ -26,9 +26,10 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @asynccontextmanager
-async def serve(app):
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
+async def serve(app, sock=None):
+    if sock is None:
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
     sock.listen(128)
     sock.setblocking(False)
     port = sock.getsockname()[1]
@@ -68,7 +69,8 @@ class FixtureBackend:
         async def list_tools(req):
             self.requests.append(req)
             return t.ServerResult(t.ListToolsResult(
-                tools=[self.tool], nextCursor="next-page", _meta={"page": 1},
+                tools=[self.tool, *[t.Tool(name=name,inputSchema={"type":"object"})
+                                   for name in ("error","rpc_error","slow")]], nextCursor="next-page", _meta={"page": 1},
             ))
 
         async def call_tool(req):
@@ -151,6 +153,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.backend_port = await self.backend_context.__aenter__()
         self.settings = Settings(
             auth_file=self.auth,
+            storage_dir=Path(self.temp.name)/"content",
             upstream_sse_url=f"http://127.0.0.1:{self.backend_port}/mcp/sse",
             call_timeout=3, connect_timeout=1,
         )

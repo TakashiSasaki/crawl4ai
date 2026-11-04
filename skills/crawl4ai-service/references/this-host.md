@@ -23,14 +23,17 @@ health before acting; do not treat the recorded version/UID as universal.
 Added 2026-11-03. Other agents connect to
 `https://crawl4ai.moukaeritai.work/mcp` using Streamable HTTP. ChatGPT retains
 its original tunnel, profile, poller and stdio target below. Both paths use the
-same backend container and cache; neither transport owns a separate crawl DB.
+same backend container and cache. The common facade additionally retains complete
+document snapshots and generated artifacts; see the HTTP reference for that
+separate, ubuntu-owned storage.
 
 Source: `/data/crawl4ai-mcp/main`, shared Git storage `.bare` in its parent.
 Supervisor: `crawl4ai-mcp-http.service` (systemd user service), loopback
 `127.0.0.1:8784`. Caddy imports the tracked `deploy/Caddyfile`. Read
 [direct-http.md](direct-http.md) for operation, access policy, verification and
-rollback. Deploying this adapter does not require restarting the backend or
-the tunnel.
+rollback. Deploying facade code requires only the HTTP service reload. Replacing
+the stdio bridge requires restarting the existing tunnel when dispatcher active
+is zero; it does not require a new tunnel ID or profile.
 
 ## Tunnel runtime
 
@@ -42,9 +45,12 @@ Owner: systemd user service `tunnel-client@crawl4ai.service`, using the existing
 `~/.config/systemd/user/tunnel-client@.service` template. User linger was enabled.
 The stdio target is `/usr/bin/python3
 /home/ubuntu/crawl4ai-service/sse_stdio_bridge.py` (one command).
-The bridge uses Python's standard library, reads `.mcp-authorization`, and
-relays JSON-RPC to authenticated SSE. Reuse its owning implementation rather
-than copying a second bridge into a skill. This profile enabled
+Since the 2026-11-04 agent improvements, this historical filename contains the
+tracked `stdio_http_bridge.py`, which relays JSON-RPC to
+`http://127.0.0.1:8784/mcp` using Python's standard library. The common facade
+reads `.mcp-authorization` and supplies upstream SSE authentication. Keep the
+bridge synchronized from its owning repository, not from copied code in a skill.
+This profile enabled
 `mcp.stdio_send_initialized_notification`; retain only when supported and needed
 by the installed client and downstream initialization lifecycle.
 
@@ -91,4 +97,5 @@ The user supplied screenshots of the installed ChatGPT plugin and a successful
 `md` / `fit` call for Yahoo! JAPAN. Matching backend URL fetch and tunnel response
 delivery were observed, followed by a successful cache write after the ownership
 repair. This establishes that flow at that time; it does not verify every exposed
-tool. In particular, `ask` may require separate model-provider configuration.
+tool. In the inspected v0.9.5 implementation `ask` retrieves bundled code/docs
+with BM25, without calling an LLM.

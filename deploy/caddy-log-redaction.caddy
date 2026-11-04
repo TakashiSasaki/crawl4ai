@@ -1,0 +1,12 @@
+# Import inside Caddy's global options block. Preserve JSON diagnostics while
+# redacting capability tokens in original-request URIs, including proxy errors.
+log default {
+	format filter {
+		wrap json
+		fields {
+			request>uri query {
+				replace token REDACTED
+			}
+		}
+	}
+}

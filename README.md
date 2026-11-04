@@ -1,58 +1,109 @@
-# Crawl4AI HTTP MCP
+# Crawl4AI MCP for agents
 
 GitHub: [TakashiSasaki/crawl4ai-mcp](https://github.com/TakashiSasaki/crawl4ai-mcp)
-（非公開リポジトリ）。
-
-既存のCrawl4AI MCP/SSEに、他のエージェントが直接接続できるStreamable HTTPの
-入口を追加します。ChatGPTは引き続き既存のSecure MCP Tunnelを使用します。
+（非公開）。Crawl4AI v0.9.5を既存バックエンドとして使用し、AIエージェント向けの
+返却量制御・文書保存・成果物URL・抽出ツールを提供します。
 
 | 利用元 | 経路 |
 | --- | --- |
-| ChatGPT | 既存トンネル → 既存stdio/SSEブリッジ → Crawl4AI |
-| その他のエージェント | HTTPS `/mcp` → Caddy → 本アダプター → 認証付きMCP/SSE → Crawl4AI |
+| Geminiなど | `https://crawl4ai.moukaeritai.work/mcp` → 共通MCPサービス |
+| ChatGPT | 既存Secure MCP Tunnel → 既存パスのstdioブリッジ → 同じMCPサービス |
+| 共通サービス | 認証付きMCP/SSE → 既存Crawl4AIコンテナ |
 
-- 公開URL: `https://crawl4ai.moukaeritai.work/mcp`
-- Transport: **Streamable HTTP**、JSON応答、ステートレス。
-- アダプター: `127.0.0.1:8784`、systemd user unit `crawl4ai-mcp-http.service`。
-- バックエンド: 既存の `http://127.0.0.1:11235/mcp/sse`、Crawl4AI v0.9.5。
-- ソース: `/data/crawl4ai-mcp/main`。共有Git管理領域は隣の `.bare`。
-- キャッシュ: バックエンド既存の `/home/ubuntu/.crawl4ai_cache` を利用します。
-  このアダプターは独自のキャッシュや削除処理を追加しません。
+MCPはStreamable HTTP、JSON応答、ステートレス。サービスは
+`127.0.0.1:8784`、上流は `127.0.0.1:11235/mcp/sse`。
+トンネルID・プロファイル・バックエンドのコンテナ・キャッシュは維持します。
+クライアントでツール一覧を更新すると新しい定義を利用できます。
 
-## 動作
+## ツールと返却量
 
-ツールの一覧・引数スキーマ・annotations・結果のcontent/structuredContent/_metaを
-MCPとして転送します。ツール定義をREST用に再実装しません。resourcesの一覧・
-テンプレート・読み出しも転送します。現行バックエンドには
-`md`、`html`、`screenshot`、`pdf`、`execute_js`、`crawl`、`ask` があります。
-モデルを使う機能の資格情報は既存バックエンドの設定に従います。
+`md`、`html`、`ask`、`crawl`、`pdf`、`screenshot` と、
+`read_document`、`extract_by_selector`、`extract_json` を公開します。
+`execute_js` は現在のバックエンド設定で無効なため一覧から除外し、直接呼び出しも
+`isError: true` で拒否します。設定を変更する場合はバックエンドの実際の機能状態と
+`CRAWL4AI_DISABLED_TOOLS` を一致させてください。上流のツール説明だけから有効とは
+判断しません。
 
-各操作は独立した認証付きSSEセッションを開きます。バックエンド切断後も次の
-リクエストで新規接続し、実行中のツールを自動再送しません。同時実行は既定4件、
-空き待ちは5秒、接続は10秒、初期化からツール応答まで全体で120秒に制限します。
-HTTP/認証/タイムアウト障害の詳細はクライアントに返さず、ツールエラーにします。
-バックエンド自身が返すMCPエラー・ツールエラーは意味を保持して転送します。
+本文は既定10,000文字、1チャンク最大20,000文字です。単位はUnicode文字数で、
+トークン数・UTF-8バイト数ではありません。全文はSQLiteに保存し、自動失効・
+自動削除はしません。長いJSON結果も全文を保存し、本文断片と文書IDを返します。
+断片はJSON全体ではないため、全チャンクを連結してからJSONとして解釈してください。
 
-初期化はアダプターのプロトコル初期化です。`/healthz` はアダプターの生存確認です。
-バックエンドの稼働確認には `tools/list` と実際のツール呼び出しを使います。
+```json
+{"name":"md","arguments":{"url":"https://example.com/","filter_type":"raw","chunk_size":2000}}
+```
 
-## 接続元と認証
+応答の `document_id`、`total_chars`、`content`、`next_offset`、`has_more` を使います。
+続きはネットワーク取得を行わず、保存した同じ文書から読み出します。
 
-Caddyは既存MCPと同じ方針でMCP/healthアクセスを制限します。
+```json
+{"name":"read_document","arguments":{"document_id":"<id>","offset":2000,"chunk_size":2000}}
+{"name":"md","arguments":{"url":"https://example.com/","mode":"outline"}}
+{"name":"read_document","arguments":{"document_id":"<id>","section_id":"s2"}}
+```
 
-- Google公式IP帯域 **かつ** `Google*` User-Agent。
-- ホスト自身・loopback、および研究機関の既存許可範囲 `133.71.0.0/16`。
-- その他の接続元は切断します。新しいエージェントの利用元は明示的に追加します。
+目次はH1〜H3を返し、コードフェンス内の見出しは除外します。`heading_offset` と
+`heading_limit` で目次自体も分割できます。`section_id` を指定した場合の `offset` は
+そのセクション内の文字位置です。
 
-許可されたクライアント側の認証設定は「認証なし」です。バックエンド用の
-Bearer値はサーバー内の `/home/ubuntu/crawl4ai-service/.mcp-authorization`
-（0600）から各操作時に読み込み、SSE GETとmessage POSTの両方に付与します。
-この値をエージェント側に配布しません。SDKの同一オリジン検査で認証付き通信先を
-制約し、HTTP側のHost/Originも検証します。管理REST APIや従来のSSEは公開しません。
-公開トップページには接続先だけを表示します。OAuthを提供していないことを示す
-discoveryプローブは404を返します。
+`md` の公開引数は `filter_type`、`query`、`cache_revision` です。旧 `f`、`q`、`c` も
+内部で受け付けます。両表記で異なる値を指定した場合はエラーです。
+`cache_revision` は既存の改訂文字列であり、真偽値のキャッシュバイパスではありません。
+廃止された `output_path`、`hooks.code` はスキーマから除去します。
 
-Fail2Banの全ポート遮断と既存のISP許可リストは、このデプロイでは変更しません。
+## BM25と構造化抽出
+
+BM25では上流からraw Markdownを取得し、こちらで段落単位のBM25を計算します。
+`score_ratio`（既定0.3）、`max_results`（既定10）、`context_paragraphs`（既定1）で
+一致段落と周辺文脈の量を調整できます。日本語には文字bigramも用います。
+ページネーションはフィルター後の保存文書に適用します。
+
+```json
+{"name":"md","arguments":{"url":"https://example.com/","filter_type":"bm25","query":"documentation","max_results":5,"context_paragraphs":1}}
+{"name":"extract_by_selector","arguments":{"url":"https://example.com/","css_selector":"title"}}
+```
+
+CSS抽出には `attribute`、`include_html`、`offset`、`limit` もあります。
+`extract_json` は標準JSON SchemaにCSS指定用の `x-selector` と属性取得用の
+`x-attribute` を付けます。JSON Schemaだけから意味に合うCSSを推測する方式ではありません。
+
+```json
+{"name":"extract_json","arguments":{"url":"https://example.com/","base_selector":"html","json_schema":{"type":"object","properties":{"page_title":{"type":"string","x-selector":"title"}},"required":["page_title"]}}}
+```
+
+配列では配列スキーマの `x-selector` が繰り返し要素を選び、`items` が各要素を定義します。
+取得データをJSON Schemaで検証します。外部参照・動的参照は受け付けません。
+HTML取得は既存バックエンドの `crawl` を使い、独自に任意URLへHTTPアクセスしません。
+これらの抽出と `ask`（同梱ドキュメント検索）にモデルAPIキーは不要です。
+
+## PDF・画像
+
+既定では `artifact_id`、`download_url`、`mime_type`、`filename`、`size_bytes`、
+`sha256`、`stored_at` を返します。PDFには `page_count`、PNGには寸法も付けます。
+`include_base64: true` を明示した場合だけ `base64` を追加します。
+
+URLはオブジェクトごとのHMACトークンで保護します。ブラウザで利用できるように
+ダウンロード経路はMCPのIP制限と独立していますが、トークンなし・誤ったトークンは404です。
+URLは秘密として扱ってください。自動失効はなく、再起動後も同じURLを利用できます。
+ファイルは添付扱い、`nosniff`、`no-store`、制限したCSPを付けて返します。
+
+文書・成果物は `/home/ubuntu/.local/share/crawl4ai-mcp/` に保存します。
+`content.sqlite3`、`artifacts/`、署名鍵 `.download-key` を一緒に保全してください。
+これは上流キャッシュ `/home/ubuntu/.crawl4ai_cache` とは別の、ubuntu所有の保存領域です。
+上流SQLiteをホストの別UIDで開いたり、補助ファイルを削除したりしません。
+
+## エラー・接続制御
+
+上流のHTTPエラーや `success:false` はMCP `isError:true` に正規化します。
+共通MCPサービスの操作ログは操作ID・ツール名・成否・エラーコード・時間・返却文字数に限定し、
+引数、本文、認証情報、成果物URLを記録しません。SSEセッションは操作ごとに独立し、
+失敗したツールを自動再実行しません。既定の並列数4、待機5秒、接続10秒、
+上流操作120秒です。空のGET SSE購読は405、HEAD疎通確認は200です。
+
+CaddyのMCP制限は既存方針を維持します。Google公式IPかつ `Google*` UA、
+loopback・ホスト自身・`133.71.0.0/16` を許可します。許可クライアントの認証設定は
+「認証なし」。上流のBearer値は既存の `.mcp-authorization`（0600）から読みます。
+管理RESTや従来SSEは公開しません。Fail2Banの全ポート遮断とISP許可は変更しません。
 
 ## 設置・運用
 
@@ -66,57 +117,39 @@ systemctl --user daemon-reload
 systemctl --user enable --now crawl4ai-mcp-http.service
 ```
 
-`deploy/Caddyfile` を既存 `/home/ubuntu/caddy/Caddyfile` からimportし、
-`caddy validate` に通した後 `systemctl --user reload caddy.service` で反映します。
-既存サービスのブロックを置き換えません。
+Caddyのグローバルオプションに `deploy/caddy-log-redaction.caddy` をimportし、
+サイト定義として `deploy/Caddyfile` をimportします。前者はエラーログに残る
+元のリクエストURIからもトークンをマスクするために必要です。後者は成果物のアクセス
+ログを省略し、トークンをAuthorizationへ移してから上流URIから除去します。
+`route` で順序を固定してください。`caddy validate` 後、既存 `caddy.service` をreloadします。
 
-```bash
-systemctl --user status crawl4ai-mcp-http.service --no-pager
-journalctl --user -u crawl4ai-mcp-http.service -n 40 --no-pager
-curl --fail http://127.0.0.1:8784/healthz
-.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio
-```
-
-`verify.py` は実際にページを取得します。HTTPと既存stdioブリッジのツール定義を
-比較し、指定時には両経路で同時にMarkdownを取得します。stdio検証はChatGPTからの
-呼び出し実績とは別です。既存トンネルの状態・制御プレーンのpollingも別途確認します。
-既存のトンネルID/profile/poller/バックエンドを変更する必要はありません。
-
-設定変数（systemdのdrop-inなどで設定）:
-
-| 変数 | 既定値 |
-| --- | --- |
-| `CRAWL4AI_UPSTREAM_SSE_URL` | `http://127.0.0.1:11235/mcp/sse`（loopbackのみ） |
-| `CRAWL4AI_AUTH_FILE` | `/home/ubuntu/crawl4ai-service/.mcp-authorization` |
-| `CRAWL4AI_HTTP_PORT` | `8784` |
-| `CRAWL4AI_CALL_TIMEOUT` | `120`秒 |
-| `CRAWL4AI_CONNECT_TIMEOUT` | `10`秒 |
-| `CRAWL4AI_MAX_CONCURRENCY` | `4` |
-| `CRAWL4AI_QUEUE_TIMEOUT` | `5`秒 |
-
-バージョンはバックエンドの互換対象を基準に `0.9.5+local.<commit>[.dirty]` と
-表示します。`upstream-version.txt` はバックエンドの互換性を検証して更新します。
-起動ログ、MCP `serverInfo.version`、`/healthz` に同じビルドが現れます。
-
-HTTP側を戻すときはCaddyの該当importを外してvalidate/reloadし、
-`systemctl --user disable --now crawl4ai-mcp-http.service` で本アダプターだけを停止します。
-既存のChatGPTトンネル・Dockerコンテナ・キャッシュはそのまま利用できます。
-
-## 開発
+ChatGPT用には `stdio_http_bridge.py` を既存
+`/home/ubuntu/crawl4ai-service/sse_stdio_bridge.py` に配置します（旧ファイル名は互換性のため維持）。
+既存プロファイルは変更せず、dispatcher active=0を確認して
+`tunnel-client@crawl4ai.service` のみ再起動します。追加のpollerを起動しません。
+共通HTTPサービスが両経路の依存先になるため、更新時はHTTPを先に準備します。
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python -m pip check
+.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --artifacts --extraction
 ```
 
-テストは認証付きSSEフィクスチャと実際のHTTPクライアントを使用します。
-本番資格情報や外部のクロールは使いません。運用知識は `skills/crawl4ai-service/`
-に同梱し、インストール先 `~/.codex/skills/crawl4ai-service/` と同期します。
+検証はページ・PDFを実際に取得します。全文再構成、HTTP/stdio共通カタログ、同じ文書の
+読み出し、成果物のハッシュと認可、抽出結果とエラー通知を確認し、本文やURLトークンは
+表示しません。実際のChatGPT画面からの呼び出しとは区別します。
+フィクスチャ試験では大きな日本語文書や、プロキシ障害時のログも検証します。
 
-2026-11-03の導入時に14件のフィクスチャテスト、公開HTTPSでのツール定義の一致と
-`md`による取得、HTTP/既存stdioの同時取得を確認しました。未許可の接続元は
-偽装Google UA・転送ヘッダー付きでも拒否され、既存トンネルは同じPIDで
-live/ready・正常pollingを維持しました。新しいChatGPTからの実呼び出し確認は
-この検証に含めていません。
+主な設定: `CRAWL4AI_CONTENT_DIR`、`CRAWL4AI_PUBLIC_BASE_URL`、
+`CRAWL4AI_DISABLED_TOOLS`（既定execute_js）、従来の `CRAWL4AI_AUTH_FILE`・
+`CRAWL4AI_HTTP_PORT`・`CRAWL4AI_UPSTREAM_SSE_URL`・各タイムアウトと並列数。
+stdioブリッジのローカル接続先は `CRAWL4AI_HTTP_BRIDGE_URL` です。
+
+バージョンは `0.9.5+local.<commit>[.dirty]`。再起動後に `/healthz` とMCPの
+`serverInfo.version` がコミットに一致することを確認します。運用スキルは
+`skills/crawl4ai-service/` と `~/.codex/skills/crawl4ai-service/` を同期します。
+
+ロールバックでは元のstdioブリッジとCaddy設定を復元し、上流バックエンドがreadyで
+あることを確認して既存トンネルを再起動します。文書・成果物・署名鍵・上流キャッシュは
+削除しません。旧HTTP版に戻す場合も成果物トークンのログ保護は保持してください。
 
 Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki)
