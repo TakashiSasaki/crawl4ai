@@ -64,6 +64,25 @@ async def verify_followup(session):
             "argument_recovery_verified": True, "indefinite_document_retention_disclosed": True}
 
 
+async def verify_research(session):
+    html = ('raw:<html><body><article><h1>Research fixture</h1><p>Product specifications.</p>'
+            '<a href="https://example.com/product?id=16&utm_source=ads">Buy product</a>'
+            '<a href="https://aax-fe.amazon.co.jp/x/c/' + 'x'*800 + '">Sponsored product</a>'
+            '<table><tr><th>Capacity</th></tr><tr><td>16 TB</td></tr></table></article></body></html>')
+    cleaned = data(await session.call_tool("md", {"url": html, "filter_type": "raw", "strip_tracking_urls": True}))
+    assert 'utm_source' not in cleaned['content'] and 'aax-fe' not in cleaned['content']
+    assert '16 TB' in cleaned['content'] and 'id=16' in cleaned['content']
+    original = data(await session.call_tool('read_document', {'document_id':cleaned['original_document_id']}))
+    assert 'utm_source' in original['content'] and 'aax-fe' in original['content']
+    selected = data(await session.call_tool('extract_by_selector', {
+        'url':html, 'css_selector':'article', 'output_format':'markdown', 'strip_tracking_urls':True}))
+    assert selected['output_format']=='markdown'
+    content=selected['items'][0]
+    assert '# Research fixture' in content and '| Capacity |' in content and 'utm_source' not in content
+    return {'markdown_cleanup':cleaned['cleanup'], 'original_snapshot_readable':True,
+            'selector_markdown_tables_and_links_verified':True}
+
+
 async def main(args):
     logging.getLogger("httpx").setLevel(logging.WARNING)
     report={"checked_at":datetime.now(timezone.utc).isoformat(),"url":args.url}
@@ -109,6 +128,8 @@ async def main(args):
                             report["stdio_catalog_and_snapshot_parity"]=True
                 if args.followup:
                     report["followup"] = await verify_followup(session)
+                if args.research:
+                    report['research'] = await verify_research(session)
                 if args.artifacts:
                     artifact=data(await session.call_tool("pdf",{"url":args.crawl_url}))
                     assert "base64" not in artifact and artifact["page_count"]>=1
@@ -146,5 +167,6 @@ if __name__=="__main__":
     parser.add_argument("--artifacts",action="store_true")
     parser.add_argument("--extraction",action="store_true")
     parser.add_argument("--followup",action="store_true",help="Verify delayed DOM, paired attributes, waiting Markdown and recovery errors against the real backend")
+    parser.add_argument("--research",action="store_true",help="Verify URL cleanup, original snapshots and Markdown selector blocks")
     parser.add_argument("--output",type=Path)
     asyncio.run(main(parser.parse_args()))

@@ -155,3 +155,32 @@ HTTP(S)ページの追加待機のみの指定は利用できる。fitは上流�
 最終反映では既存文書の読み出しを確認し、HTTPサービスだけを更新する。
 本番HTTPSと既存stdioブリッジの結果は`verification/followup-live-acceptance.json`に保存し、
 本番確認用の本文・成果物トークン・認証情報をGitへ追加しない。
+
+## Research usability follow-up (2026-11-04)
+
+The saved Amazon samples confirm substantial URL overhead: one 57,913-character
+document contains about 45,694 URL characters, including 18 URLs over 500 chars.
+These are local observations, not an assertion of durable bot-block bypass.
+
+1. Add opt-in strip_tracking_urls to Markdown and Markdown selector extraction.
+   Retain product identifiers and meaningful query parameters; protect signed
+   URLs. Unlink recognized ad redirects while preserving their readable labels,
+   and unwrap known redirects only when a valid destination is available.
+   Preserve the original document and default raw/fit/BM25 behavior. Apply
+   cleanup before BM25/snapshot pagination and report size/URL changes.
+2. Add output_format=markdown to extract_by_selector. Preserve headings, links
+   and tables from the matched blocks, resolve relative links, and retain
+   existing text/attribute/HTML formats and bounded snapshot output.
+3. Test Markdown syntax/code/table preservation, signed/product URLs, selector
+   Markdown, opt-in compatibility, bounds and HTTP/stdio behavior. Measure the
+   saved real sample locally and validate with deterministic HTML fixtures.
+   Update the skill, commit/push and reload only the common HTTP facade.
+
+Implementation qualification: 50 tests passed, including tracking/signed/product
+URLs, code and table preservation, original document recovery and selector-mode
+compatibility. pip check and skill validation passed. The real-backend candidate
+passed verify.py --check-stdio --research. The saved Amazon sample shrank from
+57,913 to 16,435 characters (41,478 saved, approximately 72%), with 18 recognized
+advertising links unlinked and readable labels retained. Only opt-in requests
+use cleanup. Private evidence is in verification/research-*. Original snapshots,
+the no-expiry policy and existing transport/access controls are preserved.

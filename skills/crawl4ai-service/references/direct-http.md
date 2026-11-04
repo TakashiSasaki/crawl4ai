@@ -51,6 +51,20 @@ Read the owning README for complete schemas/examples. Relevant invariants:
 - BM25 uses raw Markdown, paragraph matches and configurable neighbor context.
   `score_ratio`, `max_results`, `context_paragraphs` tune it; snapshot pagination
   follows filtering. Japanese uses character bigrams as well as Latin tokens.
+- `md(strip_tracking_urls=true)` cleans recognized tracking parameters and ad
+  redirects before BM25 and pagination. It preserves readable labels, product
+  identifiers, meaningful query parameters and known signed URLs; unknown long
+  URLs are retained. Cleanup is opt-in and can reformat Markdown. Original text
+  is saved under original_document_id; cleanup reports input/output chars and
+  changed/unlinked URL counts. Never overwrite old snapshots or expire them.
+  The initial saved Amazon sample shrank from 57913 to 16435 characters; this
+  is a dated local measurement, not a bot-block-bypass guarantee.
+  extract_by_selector(output_format="markdown") keeps headings, links and
+  tables per matched block; it accepts the same optional tracking cleanup.
+  Reject combinations with attribute/attributes/include_html=true. Preserve
+  legacy text and attribute modes. verify.py --check-stdio --research qualifies
+  these paths through the actual backend; unit tests cover code, reference links,
+  tables, signed URLs and original snapshot recovery.
 - `pdf`/`screenshot` return artifact metadata and a protected download URL.
   Raw data appears only with `include_base64=true`. PDF has page_count.
 - Artifact URLs are bearer capabilities with stable HMAC tokens. They work

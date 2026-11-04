@@ -124,6 +124,32 @@ CSS抽出には `attribute`、`include_html`、`offset`、`limit` もありま�
 HTML取得は既存バックエンドの `crawl` を使い、独自に任意URLへHTTPアクセスしません。
 これらの抽出と `ask`（同梱ドキュメント検索）にモデルAPIキーは不要です。
 
+## 調査向けのURL整理とブロック抽出
+
+`md` に `strip_tracking_urls: true` を指定すると、既知の追跡パラメータを整理し、
+広告リダイレクトは有効な埋め込み先があれば展開、なければリンク文字列を残してURLを除きます。
+商品ID・仕様・意味のあるパラメータ・既知の署名付きURLを保持します。対象は認識済みの
+追跡形式で、長いという理由だけでURLを削除することはありません。
+既定は `false`。整理時はMarkdownを再整形する場合があります。
+
+```json
+{"name":"md","arguments":{"url":"https://example.com/","filter_type":"fit","strip_tracking_urls":true}}
+{"name":"extract_by_selector","arguments":{"url":"https://example.com/","css_selector":"article","output_format":"markdown","strip_tracking_urls":true}}
+```
+
+`md` は整理前の全文も保存し、`original_document_id` と文字数・変更URL数などの
+`cleanup` 統計を返します。整理はBM25選択とチャンク分割の前に行います。
+`read_document` で元の文書と整理後の文書の両方を読め、既存の文書IDも維持します。
+
+`extract_by_selector` の `output_format: "markdown"` は各マッチをMarkdown文字列として
+`items` に返し、見出し・リンク・表を保持します。相対リンクはページURL/baseから解決します。
+`attribute`、`attributes`、`include_html: true` との併用はエラーです。
+このツールの `strip_tracking_urls` はMarkdown形式で利用できます。既定のテキスト形式や
+属性取得は維持します。大きな結果は従来どおり文書に保存し、チャンクで返します。
+
+`verify.py --check-stdio --research` で実際のバックエンドを使い、URL整理・元文書の
+読み出し・Markdownブロックのリンクと表を検証できます。
+
 ## 動的ページの待機
 
 `md`、`extract_by_selector`、`extract_json` は共通の待機引数を受け付けます。

@@ -22,6 +22,7 @@ from pypdf import PdfReader
 import soupsieve
 
 from content_store import ContentStore
+from content_cleanup import block_markdown, clean_markdown
 from documents import bm25_context, document_view
 from page_fetch import WAIT_PROPERTIES, crawl_arguments, first_page, page_markdown, pop_wait_options, wait_failure
 from tool_errors import ToolFailure, argument_failure
@@ -107,6 +108,10 @@ def new_tools():
         extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. Use attributes=[\"text\",\"href\"] for title/absolute-URL pairs in one fetch. Optional CSS wait_for_selector and delay_seconds support dynamic content. Results are paginated; large results are stored for read_document. No model credentials required.",
                    {"url": {"type": "string"}, "css_selector": {"type": "string", "minLength": 1},
                     "attribute": {"type": "string"}, "include_html": {"type": "boolean", "default": False},
+                    "output_format": {"type": "string", "enum": ["text", "markdown"], "default": "text",
+                                      "description": "markdown preserves headings, links and tables in each selected block. Cannot combine with attributes, attribute or include_html=true."},
+                    "strip_tracking_urls": {"type": "boolean", "default": False,
+                                            "description": "Opt-in URL cleanup for output_format=markdown. Retains readable labels and product URLs; unlinks recognized advertising redirects."},
                     "attributes": {"type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": True,
                                    "items": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z_:][A-Za-z0-9_.:-]*$"},
                                    "description": "Return dictionaries, e.g. [text, href], from the same elements in one fetch. text means readable text; missing attributes are null. href/src are resolved using the final page URL and HTML base. Cannot combine with attribute or include_html=true."},
@@ -132,6 +137,8 @@ def tool_schema(tool):
                 props[new] = props.pop(old)
         props.update(copy.deepcopy(VIEW_PROPERTIES))
         props.update(copy.deepcopy(WAIT_PROPERTIES))
+        props["strip_tracking_urls"] = {"type": "boolean", "default": False,
+            "description": "Opt-in: simplify known tracking parameters and ad redirect links while preserving content/product identifiers and recognized signed URLs. Original snapshot ID and cleanup counts are returned."}
         props.update({
             "score_ratio": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.3,
                             "description": "BM25: retain matches scoring at least this fraction of the best score."},
@@ -306,6 +313,7 @@ class AgentService:
         view = {key: args.pop(key) for key in VIEW_PROPERTIES if key in args} if name in ("md", "html", "ask") else {}
         source_url = args.get("url")
         if name == "md":
+            strip_tracking = args.pop("strip_tracking_urls", False)
             wait = pop_wait_options(args)
             filtering = args.pop("filter_type", "fit")
             query = args.pop("query", None)
@@ -327,6 +335,9 @@ class AgentService:
                     raise ToolFailure("Backend returned no Markdown.", "invalid_backend_result")
                 text = payload["markdown"]
             metadata = {"filter_type": filtering}
+            if strip_tracking:
+                metadata["original_document_id"] = self.store.put_document(text, kind="markdown", source_url=source_url)
+                text, metadata["cleanup"] = clean_markdown(text)
             if wait is not None:
                 metadata.update(wait=wait, cache_read=False)
             if filtering == "bm25":
@@ -375,6 +386,13 @@ class AgentService:
 
     async def extract(self, name, args):
         wait = pop_wait_options(args)
+        markdown = args.get("output_format") == "markdown"
+        if markdown and ("attributes" in args or "attribute" in args or args.get("include_html")):
+            raise ToolFailure("output_format=markdown cannot be combined with attributes, attribute or include_html=true.",
+                              details={"parameter_path": ["output_format"]})
+        if args.get("strip_tracking_urls") and not markdown:
+            raise ToolFailure("strip_tracking_urls requires output_format=markdown for selector extraction.",
+                              details={"parameter_path": ["strip_tracking_urls"]})
         if "attributes" in args and ("attribute" in args or args.get("include_html")):
             raise ToolFailure("attributes cannot be combined with attribute or include_html=true.",
                               details={"parameter_path": ["attributes"]})
@@ -410,6 +428,9 @@ class AgentService:
                 if offset > len(matches):
                     raise ToolFailure("offset exceeds the number of matching elements.")
                 def value(node):
+                    if markdown:
+                        text = block_markdown(node, base_url)
+                        return clean_markdown(text)[0] if args.get("strip_tracking_urls") else text
                     if "attributes" in args:
                         fields = {}
                         for key in args["attributes"]:
@@ -428,6 +449,8 @@ class AgentService:
                 next_offset = offset+len(items)
                 result = {"items": items, "total_matches": len(matches), "offset": offset,
                           "next_offset": next_offset if next_offset < len(matches) else None}
+                if markdown:
+                    result["output_format"] = "markdown"
             else:
                 schema = args["json_schema"]
                 validate_extraction_schema(schema)

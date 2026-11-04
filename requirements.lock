@@ -14,7 +14,9 @@ httpx-sse==0.4.3
 idna==3.20
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
+markdownify==1.2.3
 mcp==1.30.0
+mistune==3.4.0
 pycparser==3.12
 pydantic==2.14.2
 pydantic-settings==2.16.2
@@ -25,6 +27,7 @@ python-dotenv==1.2.4
 python-multipart==0.0.33
 referencing==0.37.0
 rpds-py==2026.9.1
+six==1.17.0
 soupsieve==4.0
 sse-starlette==3.6.0
 starlette==1.10.0
