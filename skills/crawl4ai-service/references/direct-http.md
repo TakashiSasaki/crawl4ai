@@ -60,6 +60,15 @@ Read the owning README for complete schemas/examples. Relevant invariants:
 - `execute_js` is hidden and direct calls fail while the backend flag is off.
   Keep `CRAWL4AI_DISABLED_TOOLS` aligned with actual backend configuration.
   Deprecated output_path and hooks.code are removed from public schemas.
+- The nine retrieval tools explicitly publish `readOnlyHint=true` and
+  `destructiveHint=false`, with descriptions disclosing internal cache,
+  snapshot/artifact writes. `ask` and `read_document` have `openWorldHint=false`;
+  page retrieval tools have `openWorldHint=true`. An enabled `execute_js` is
+  explicitly not read-only; unknown upstream tool annotations remain intact.
+  This deployment rejects caller-supplied crawl JavaScript and disables backend
+  hooks. Reassess the crawl classification before enabling actions or hooks.
+  Check the actual HTTP and stdio catalogs, then refresh client tool definitions;
+  annotations do not override a client's approval settings.
 - Upstream may put HTTP errors in ordinary text with isError=false. The facade
   normalizes these and success:false into actual MCP errors. Never count HTTP
   200 alone as successful tool execution. `ask` is bundled docs/code retrieval,

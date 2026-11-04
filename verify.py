@@ -30,7 +30,15 @@ async def main(args):
                 catalog=await session.list_tools(); names={tool.name for tool in catalog.tools}
                 assert {"md","html","pdf","screenshot","crawl","ask","read_document","extract_by_selector","extract_json"}<=names
                 assert "execute_js" not in names
+                read_only_names={"md","html","pdf","screenshot","crawl","ask","read_document","extract_by_selector","extract_json"}
+                for tool in catalog.tools:
+                    if tool.name in read_only_names:
+                        assert tool.annotations is not None and tool.annotations.readOnlyHint is True
+                        assert tool.annotations.destructiveHint is False
+                        assert tool.annotations.openWorldHint is (tool.name not in {"ask","read_document"})
+                        assert "Read-only" in tool.description
                 report.update({"version":init.serverInfo.version,"tool_names":sorted(names)})
+                report["read_only_tools"]=sorted(read_only_names)
                 first=data(await session.call_tool("md",{"url":args.crawl_url,"filter_type":"raw","chunk_size":200}))
                 assert first["returned_chars"]<=200 and first["total_chars"]>40
                 report["document_id"]=first["document_id"]

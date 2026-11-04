@@ -26,6 +26,10 @@ from documents import bm25_context, document_view
 LOGGER = logging.getLogger("crawl4ai_http.operations")
 REQUEST_META = ContextVar("request_meta", default=None)
 KNOWN_TOOLS = {"md", "html", "ask", "crawl", "pdf", "screenshot", "execute_js"}
+READ_ONLY_TOOLS = (KNOWN_TOOLS - {"execute_js"}) | {
+    "read_document", "extract_by_selector", "extract_json",
+}
+LOCAL_READ_TOOLS = {"ask", "read_document"}
 VIEW_PROPERTIES = {
     "chunk_size": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 10000,
                    "description": "Maximum Unicode characters per response; use read_document for the rest."},
@@ -59,11 +63,34 @@ def prune_schema(value):
     return result
 
 
+def annotate_tool_effects(tool):
+    if tool.name in READ_ONLY_TOOLS:
+        hints = {"readOnlyHint": True, "destructiveHint": False,
+                 "openWorldHint": tool.name not in LOCAL_READ_TOOLS}
+        if tool.name == "read_document":
+            explanation = "Read-only: reads a saved document without modifying its contents."
+        elif tool.name == "ask":
+            explanation = "Read-only retrieval: does not modify bundled documentation or source code. May save an internal result snapshot."
+        else:
+            explanation = "Read-only retrieval: does not modify source websites or user data. May save internal caches, document snapshots or generated artifacts."
+    elif tool.name == "execute_js":
+        hints = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
+        explanation = "Executes caller-supplied JavaScript and may modify remote data."
+    else:
+        # Preserve unknown tools rather than assuming future tools are read-only.
+        return tool
+    annotations = tool.annotations or t.ToolAnnotations()
+    tool.annotations = annotations.model_copy(deep=True, update=hints)
+    tool.description = explanation + " " + (tool.description or "")
+    return tool
+
+
 def extra_tool(name, description, properties, required):
-    return t.Tool(name=name, description=description,
-                  inputSchema={"type": "object", "properties": properties, "required": required,
-                               "additionalProperties": False}, outputSchema={"type": "object"},
-                  annotations=t.ToolAnnotations(readOnlyHint=True, destructiveHint=False))
+    return annotate_tool_effects(t.Tool(
+        name=name, description=description,
+        inputSchema={"type": "object", "properties": properties, "required": required,
+                     "additionalProperties": False}, outputSchema={"type": "object"},
+    ))
 
 
 def new_tools():
@@ -103,6 +130,8 @@ def tool_schema(tool):
     elif tool.name == "html":
         props.update({key: copy.deepcopy(VIEW_PROPERTIES[key]) for key in ("chunk_size", "offset")})
         result.description = "Fetch processed HTML with bounded output. Continue using document_id and read_document; use extract_by_selector or extract_json for structured extraction."
+    elif tool.name == "crawl":
+        result.description = "Fetch rendered pages from one or more URLs and return structured crawl results. Browser and crawler configuration are subject to backend restrictions. This deployment rejects caller-supplied JavaScript and disables hook actions."
     elif tool.name == "ask":
         schema = {"type": "object", "additionalProperties": False, "properties": {
             "query": {"type": "string"}, "context_type": {"type": "string", "enum": ["doc", "code", "all"], "default": "doc"},
@@ -118,7 +147,7 @@ def tool_schema(tool):
     result.inputSchema = schema
     if tool.name in KNOWN_TOOLS:
         result.outputSchema = {"type": "object"}
-    return result
+    return annotate_tool_effects(result)
 
 
 def unpack(result):

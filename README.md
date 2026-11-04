@@ -35,6 +35,17 @@ MCPはStreamable HTTP、JSON応答、ステートレス。サービスは
 `CRAWL4AI_DISABLED_TOOLS` を一致させてください。上流のツール説明だけから有効とは
 判断しません。
 
+公開中の9ツールは `tools/list` の `annotations` に `readOnlyHint: true`、
+`destructiveHint: false` を明示します。説明文にも、取得先や利用者のデータを変更せず、
+内部キャッシュ・文書スナップショット・PDFなどの成果物を保存する場合があることを記載します。
+`ask` と `read_document` は `openWorldHint: false`、外部ページを取得するツールは
+`openWorldHint: true` です。注釈はクライアントの判断を助ける情報であり、承認の省略は
+クライアント側の設定によります。
+現在のバックエンドは `crawl` の利用者指定JavaScriptを拒否し、hooksも無効です。
+これらを有効にする場合は読み取り専用の分類を再確認してください。
+`execute_js` を再公開した場合は `readOnlyHint: false`、`destructiveHint: true` とし、
+未知の上流ツールの注釈は変更しません。
+
 本文は既定10,000文字、1チャンク最大20,000文字です。単位はUnicode文字数で、
 トークン数・UTF-8バイト数ではありません。全文はSQLiteに保存し、自動失効・
 自動削除はしません。長いJSON結果も全文を保存し、本文断片と文書IDを返します。

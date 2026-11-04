@@ -121,6 +121,14 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
         async with self.facade() as (session,_):
             catalog={tool.name:tool for tool in (await session.list_tools()).tools}
             self.assertNotIn("execute_js",catalog)
+            self.assertEqual(len(catalog),9)
+            for name,tool in catalog.items():
+                self.assertIs(tool.annotations.readOnlyHint,True,name)
+                self.assertIs(tool.annotations.destructiveHint,False,name)
+                self.assertIs(tool.annotations.openWorldHint,name not in {"ask","read_document"},name)
+                self.assertIn("Read-only",tool.description)
+                if name not in {"ask","read_document"}:
+                    self.assertIn("internal caches",tool.description)
             md=catalog["md"].inputSchema["properties"]
             self.assertTrue({"filter_type","query","cache_revision"}<=set(md))
             self.assertTrue({"f","q","c"}.isdisjoint(md))
@@ -135,6 +143,23 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(conflict.isError)
             removed=await session.call_tool("pdf",{"url":"https://fixture.example/","output_path":"/tmp/example.pdf"})
             self.assertTrue(removed.isError)
+
+    async def test_read_only_classification_preserves_other_annotations_and_unknown_tools(self):
+        self.settings=replace(self.settings,disabled_tools=())
+        self.backend.tools[0].annotations=t.ToolAnnotations(title="Markdown retrieval",idempotentHint=False)
+        future=t.Tool(name="future_action",description="An unclassified future operation.",
+                      inputSchema={"type":"object"},
+                      annotations=t.ToolAnnotations(readOnlyHint=False,title="Future operation"))
+        self.backend.tools.append(future)
+        async with self.facade() as (session,_):
+            catalog={tool.name:tool for tool in (await session.list_tools()).tools}
+            self.assertIs(catalog["md"].annotations.readOnlyHint,True)
+            self.assertEqual(catalog["md"].annotations.title,"Markdown retrieval")
+            self.assertIs(catalog["md"].annotations.idempotentHint,False)
+            self.assertIsNone(self.backend.tools[0].annotations.readOnlyHint)
+            self.assertIs(catalog["execute_js"].annotations.readOnlyHint,False)
+            self.assertIs(catalog["execute_js"].annotations.destructiveHint,True)
+            self.assertEqual(catalog["future_action"].model_dump(),future.model_dump())
 
     async def test_backend_http_error_becomes_semantic_error_and_logs_no_arguments(self):
         async with self.facade() as (session,_):
