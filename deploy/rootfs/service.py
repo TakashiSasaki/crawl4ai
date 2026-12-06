@@ -198,12 +198,12 @@ def main():
     BASE.mkdir(parents=True, exist_ok=True)
     if output("findmnt", "-n", "-o", "TARGET", "-T", BASE) != "/":
         raise RuntimeError("The release directory must be on the root filesystem")
+    if args.operation == "stage":
+        stage(args.source.resolve(), args.recipe_dir, args.revision)
+        return
     with (BASE / "deploy.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.operation == "stage":
-            stage(args.source.resolve(), args.recipe_dir, args.revision)
-        else:
-            activate(args)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        activate(args)
 
 
 if __name__ == "__main__":
