@@ -101,10 +101,10 @@ def activate(args):
     source = release / "app"
     recipe = json.loads((release / "ready.json").read_text())
     unit = recipe.get("unit")
+    if args.static_only:
+        unit = None
     if unit is None and not args.caddy_file:
         raise RuntimeError("A static snapshot needs a Caddy file and its current web root")
-    if unit and args.static_only:
-        unit = None
     rev = (release / "source-revision.txt").read_text().strip()[:12]
     def value(text):
         return expand(text, source, rev)
