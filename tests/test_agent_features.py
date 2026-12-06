@@ -36,9 +36,14 @@ class NativeBackend(FixtureBackend):
         writer=PdfWriter(); writer.add_blank_page(width=72,height=72)
         output=BytesIO(); writer.write(output); self.pdf=output.getvalue()
         self.markdown=MARKDOWN
+        self.fit_markdown=None
         self.html=HTML
         self.redirected_url=None
+        self.redirected_status_code=None
         self.crawl_error=None
+        self.crawl_status_code=200
+        self.crawl_stats=None
+        self.crawl_url_overrides={}
         url={"type":"string"}
         self.tools=[t.Tool(name="md",inputSchema={"type":"object","properties":{
             "url":url,"f":{"type":"string","enum":["raw","fit","bm25","llm"]},
@@ -64,14 +69,26 @@ class NativeBackend(FixtureBackend):
                 await asyncio.sleep(0.05)
             finally:
                 self.active-=1
-            if args.get("url")=="https://error.example/":
+            target_url=args.get("url") or (args.get("urls") or [None])[0]
+            if target_url=="https://error.example/":
                 payload={"error":403,"detail":"Access denied by fixture"}
             elif name=="md": payload={"url":args["url"],"markdown":self.markdown,"filter":args.get("f")}
             elif name=="html": payload={"html":self.html,"success":True}
-            elif name=="crawl": payload={"success":True,"results":[{
-                "success":self.crawl_error is None,"html":self.html,"error_message":self.crawl_error,
-                "url":args["urls"][0],"redirected_url":self.redirected_url,
-                "markdown":{"raw_markdown":self.markdown,"fit_markdown":"# Fit content\n\nReadable article."}}]}
+            elif name=="crawl":
+                rows=[]
+                for url_item in args["urls"]:
+                    ov=self.crawl_url_overrides.get(url_item,{})
+                    err=ov.get("error_message",self.crawl_error)
+                    row={"success":err is None,"html":self.html,"error_message":err,
+                         "url":url_item,"redirected_url":ov.get("redirected_url",self.redirected_url),
+                         "status_code":ov.get("status_code",self.crawl_status_code),
+                         "markdown":{"raw_markdown":self.markdown,"fit_markdown":self.fit_markdown if self.fit_markdown is not None else self.markdown}}
+                    if "redirected_status_code" in ov or self.redirected_status_code is not None:
+                        row["redirected_status_code"]=ov.get("redirected_status_code",self.redirected_status_code)
+                    if self.crawl_stats is not None:
+                        row["crawl_stats"]=self.crawl_stats
+                    rows.append(row)
+                payload={"success":True,"results":rows}
             elif name=="pdf": payload={"success":True,"pdf":base64.b64encode(self.pdf).decode()}
             elif name=="screenshot": payload={"success":True,"screenshot":base64.b64encode(PNG).decode()}
             elif name=="ask": payload=json.dumps({"doc_results":[{"text":"Fixture documentation","score":1.0}]})
@@ -142,6 +159,7 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("output_path",catalog["pdf"].inputSchema["properties"])
             await session.call_tool("md",{"url":"https://fixture.example/","f":"raw","c":"revision-2"})
             native=[r for r in self.backend.requests if isinstance(r,t.CallToolRequest)][-1]
+            self.assertEqual(native.params.name,"md")
             self.assertEqual(native.params.arguments["f"],"raw"); self.assertEqual(native.params.arguments["c"],"revision-2")
             before=len(self.backend.requests)
             result=await session.call_tool("execute_js",{"url":"https://fixture.example/","scripts":[]})
@@ -178,6 +196,100 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("reason=target_access_denied", captured.output[0])
             self.assertNotIn("error.example",str(captured.output)); self.assertNotIn("Access denied",str(captured.output))
 
+    async def test_http_404_and_status_failures_are_not_returned_as_success(self):
+        self.backend.markdown="# Error 404 - Not Found\n\nPage does not exist."
+        async with self.facade() as (session,_):
+            for status,reason in [(404,"target_not_found"),(410,"target_gone"),(401,"target_unauthorized"),(429,"target_rate_limited"),(503,"target_server_error")]:
+                with self.subTest(status=status):
+                    self.backend.crawl_status_code=status
+                    with self.assertLogs("crawl4ai_http.operations",level="INFO") as captured:
+                        result=await session.call_tool("md",{"url":"https://missing.example/article","f":"fit"})
+                    self.assertTrue(result.isError)
+                    err=result.structuredContent["error"]
+                    self.assertEqual(err["code"],status)
+                    self.assertEqual(err["status_code"],status)
+                    self.assertEqual(err["reason"],reason)
+                    self.assertNotIn("document_id",result.structuredContent)
+                    self.assertIn(f"error_code={status}",captured.output[0])
+                    self.assertIn(f"reason={reason}",captured.output[0])
+            self.backend.crawl_status_code=404
+            crawl_result=await session.call_tool("crawl",{"urls":["https://missing.example/article"]})
+            self.assertTrue(crawl_result.isError)
+            self.assertEqual(crawl_result.structuredContent["error"]["code"],404)
+
+    async def test_redirect_status_multi_url_crawl_and_unverified_paths(self):
+        self.backend.markdown="# Ok\n\nBody."
+        async with self.facade() as (session,_):
+            self.backend.crawl_status_code=301
+            self.backend.redirected_status_code=200
+            ok_redirect=await session.call_tool("md",{"url":"https://redirect.example/ok"})
+            self.assertFalse(ok_redirect.isError)
+            self.assertEqual(ok_redirect.structuredContent["status_code"],200)
+            self.assertIs(ok_redirect.structuredContent["http_status_verified"],True)
+
+            self.backend.crawl_status_code=200
+            self.backend.redirected_status_code=404
+            bad_redirect=await session.call_tool("md",{"url":"https://redirect.example/missing"})
+            self.assertTrue(bad_redirect.isError)
+            self.assertEqual(bad_redirect.structuredContent["error"]["code"],404)
+            self.assertEqual(bad_redirect.structuredContent["error"]["reason"],"target_not_found")
+
+            self.backend.redirected_status_code=None
+            self.backend.crawl_status_code=200
+            self.backend.crawl_url_overrides={
+                "https://ok.example/":{"status_code":200},
+                "https://missing.example/":{"status_code":404},
+            }
+            mixed=await session.call_tool("crawl",{"urls":["https://ok.example/","https://missing.example/"]})
+            self.assertFalse(mixed.isError)
+            data=mixed.structuredContent
+            self.assertTrue(data["partial_failure"])
+            self.assertEqual(data["succeeded_count"],1)
+            self.assertEqual(data["failed_count"],1)
+            self.assertTrue(data["results"][0]["success"])
+            self.assertEqual(data["results"][0]["status_code"],200)
+            self.assertFalse(data["results"][1]["success"])
+            self.assertEqual(data["results"][1]["error"]["code"],404)
+            self.assertEqual(data["results"][1]["error"]["reason"],"target_not_found")
+
+            self.backend.crawl_url_overrides={"https://missing.example/":{"status_code":404},"https://missing2.example/":{"status_code":403}}
+            all_failed=await session.call_tool("crawl",{"urls":["https://missing.example/","https://missing2.example/"]})
+            self.assertTrue(all_failed.isError)
+            self.assertEqual(all_failed.structuredContent["error"]["code"],404)
+
+            html_res=await session.call_tool("html",{"url":"https://fixture.example/"})
+            self.assertFalse(html_res.isError)
+            self.assertIsNone(html_res.structuredContent["status_code"])
+            self.assertIs(html_res.structuredContent["http_status_verified"],False)
+            native=[r for r in self.backend.requests if isinstance(r,t.CallToolRequest)][-1]
+            self.assertEqual(native.params.name,"html")
+
+            rev_res=await session.call_tool("md",{"url":"https://fixture.example/","cache_revision":"rev-2"})
+            self.assertFalse(rev_res.isError)
+            self.assertIsNone(rev_res.structuredContent["status_code"])
+            self.assertIs(rev_res.structuredContent["http_status_verified"],False)
+
+    async def test_blocked_proxy_stats_and_timeout_failures_are_classified(self):
+        async with self.facade() as (session,_):
+            self.backend.crawl_status_code=200
+            self.backend.crawl_stats={"attempts":2,"retries":1,"proxies_used":[
+                {"proxy":"p1","status_code":403,"blocked":True,"reason":"Blocked"},
+                {"proxy":None,"status_code":200,"blocked":False,"reason":""}]}
+            recovered=await session.call_tool("md",{"url":"https://fixture.example/"})
+            self.assertFalse(recovered.isError)
+            self.assertEqual(recovered.structuredContent["status_code"],200)
+            self.backend.crawl_stats={"attempts":1,"retries":0,"proxies_used":[
+                {"proxy":None,"status_code":403,"blocked":True,"reason":"Cloudflare challenge detected"}]}
+            blocked=await session.call_tool("md",{"url":"https://fixture.example/"})
+            self.assertTrue(blocked.isError)
+            self.assertEqual(blocked.structuredContent["error"]["reason"],"target_challenge")
+            self.backend.crawl_stats=None
+            self.backend.crawl_status_code=None
+            self.backend.crawl_error="Request timed out after 60s"
+            timed_out=await session.call_tool("md",{"url":"https://fixture.example/"})
+            self.assertTrue(timed_out.isError)
+            self.assertEqual(timed_out.structuredContent["error"]["reason"],"target_timeout")
+
     async def test_artifact_metadata_download_authorization_and_binary_opt_in(self):
         async with self.facade() as (session,port):
             for name,expected in [("pdf",self.backend.pdf),("screenshot",PNG)]:
@@ -204,8 +316,10 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             value=(await session.call_tool("md",{"url":"https://fixture.example/","filter_type":"bm25","query":"astronomy","max_results":1,"context_paragraphs":1})).structuredContent
             self.assertIn("Before context",value["content"]); self.assertIn("After context",value["content"])
             self.assertNotIn("shopping",value["content"])
+            self.assertEqual(value["status_code"], 200)
             native=[r for r in self.backend.requests if isinstance(r,t.CallToolRequest)][-1]
-            self.assertEqual(native.params.arguments["f"],"raw")
+            self.assertEqual(native.params.name,"crawl")
+            self.assertNotIn("content_filter",native.params.arguments["crawler_config"]["params"]["markdown_generator"]["params"])
 
     async def test_css_and_json_extraction_are_correct_and_remote_refs_rejected(self):
         async with self.facade() as (session,_):

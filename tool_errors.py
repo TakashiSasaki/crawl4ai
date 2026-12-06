@@ -35,27 +35,53 @@ class BackendToolFailure(ToolFailure):
                 if isinstance(decoded, dict) and isinstance(decoded.get("detail"), str):
                     diagnostic = decoded["detail"]
         self.backend_detail = diagnostic
+        status_code = code if type(code) is int and 400 <= code <= 599 else None
+        if status_code is None:
+            match = re.search(r"\bHTTP (?:error )?([45]\d{2})\b", diagnostic, re.I)
+            if match:
+                status_code = int(match.group(1))
         if code == 504 and diagnostic.casefold() == "upstream request timed out":
             reason = "backend_timeout"
             message = "The Crawl4AI backend timed out while running the tool."
-        elif re.search(r"\b(?:captcha|datadome|anti-bot challenge|challenge detected|challenge page)\b",
-                     diagnostic, re.I):
+        elif re.search(r"\b(?:captcha|datadome|cloudflare|anti-bot challenge|challenge detected|challenge page)\b",
+                       diagnostic, re.I):
             reason = "target_challenge"
             message = "The target site returned an anti-bot challenge."
-        elif code == 429 or re.search(r"\bHTTP (?:error )?429\b", diagnostic, re.I):
+        elif status_code == 429:
             reason = "target_rate_limited"
             message = "The target site rate-limited the request."
-        elif re.search(r"\b(?:HTTP (?:error )?403|access denied|forbidden)\b", diagnostic, re.I):
+        elif status_code == 401:
+            reason = "target_unauthorized"
+            message = "The target site requires authentication (HTTP 401)."
+        elif status_code == 403 or re.search(r"\b(?:access denied|forbidden|blocked)\b", diagnostic, re.I):
             reason = "target_access_denied"
             message = "The target site denied access."
+        elif status_code == 404:
+            reason = "target_not_found"
+            message = "The target page was not found (HTTP 404)."
+        elif status_code == 410:
+            reason = "target_gone"
+            message = "The target page is no longer available (HTTP 410)."
         elif re.search(r"\b(?:net::ERR_[A-Z_]+|page\.goto|navigation (?:failed|timeout|error))\b",
                        diagnostic, re.I):
             reason = "navigation_failed"
             message = "The browser could not navigate to the target page."
+        elif re.search(r"\b(?:timed out|timeout)\b", diagnostic, re.I):
+            reason = "target_timeout"
+            message = "The request to the target page timed out."
+        elif status_code is not None and 400 <= status_code <= 499:
+            reason = "target_http_error"
+            message = f"The target site returned HTTP {status_code}."
+        elif status_code is not None and 500 <= status_code <= 599:
+            reason = "target_server_error"
+            message = f"The target site returned HTTP {status_code}."
         else:
             reason = "backend_reported_error"
             message = "The Crawl4AI backend reported a tool failure."
-        super().__init__(message, code, details={"reason": reason})
+        details = {"reason": reason}
+        if status_code is not None:
+            details["status_code"] = status_code
+        super().__init__(message, code, details=details)
 
 
 def safe_name(value) -> str:

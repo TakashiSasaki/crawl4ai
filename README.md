@@ -167,14 +167,23 @@ HTML取得は既存バックエンドの `crawl` を使い、独自に任意URL�
 
 待機を指定すると古いHTMLキャッシュを読まずに取得し、取得結果のキャッシュと文書保存は
 継続します。応答に `wait` と `cache_read: false` を含めます。`md` では
-`cache_revision` の値にかかわらずこの規則を適用します。指定なし、または追加待機0のみなら
-従来の取得経路を使います。保存済み文書の読み出しに待機は不要です。
+`cache_revision` の値にかかわらずこの規則を適用します。指定なし、または追加待機0のみなら、
+`raw`/`fit`/`bm25` かつ既定 `cache_revision` では `crawl` 経路を使って HTTP ステータスを検証し
+（`status_code` と `http_status_verified: true` を付与）、`llm` または非既定 `cache_revision` では
+従来の上流 `md` 経路を使います（`html` はスキーマ抽出向けの前処理済み HTML を維持するため上流 `html` を使用）。
+上流が `status_code` を返さない経路では追加取得を行わず `status_code: null`・`http_status_verified: false` を返します。
+保存済み文書の読み出しに待機は不要です。
 
 `md` の待機はraw/fit/bm25で利用できます。llmとの併用は取得前に明確なエラーを返します。
 raw/fitの生成条件は既存バックエンドに合わせ、bm25は取得後に段落と周辺文脈を選びます。
 `raw:` HTMLではバックエンドがブラウザーを省略する場合があるため、追加待機にも
 `wait_for_selector` が必要です。CSS待機の時間切れは `wait_timeout`、正常な抽出結果0件は
 通常の成功応答として区別します。
+
+HTTP 4xx/5xx（404 `target_not_found`、410 `target_gone`、401 `target_unauthorized`、
+403 `target_access_denied`、429 `target_rate_limited` 等）、`blocked`、`timeout` はエラーとして伝達し、
+404 ページを文書保存・取得成功として返しません。複数 URL の `crawl` で成功・失敗が混在する場合は、
+成功した要素を保持したまま失敗要素へ `success: false` と `error` を付与し、`partial_failure: true` を返します（全件失敗または単一 URL 失敗は `isError: true`）。
 
 ## 引数エラーからの修正
 

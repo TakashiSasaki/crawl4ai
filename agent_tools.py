@@ -184,6 +184,37 @@ def unpack(result):
     return value
 
 
+def _row_http_status(row: dict):
+    for key in ("redirected_status_code", "status_code"):
+        status = row.get(key)
+        if type(status) is int and 100 <= status <= 599:
+            return status
+    return None
+
+
+def _row_failure(row: dict) -> BackendToolFailure | None:
+    status = _row_http_status(row)
+    error_message = row.get("error_message")
+    blocked_reason = None
+    stats = row.get("crawl_stats")
+    if isinstance(stats, dict) and isinstance(stats.get("proxies_used"), list) and stats["proxies_used"]:
+        last_proxy = stats["proxies_used"][-1]
+        if isinstance(last_proxy, dict) and last_proxy.get("blocked") is True:
+            blocked_reason = last_proxy.get("reason") or "Blocked by target or proxy policy"
+            if status is None and type(last_proxy.get("status_code")) is int and 400 <= last_proxy["status_code"] <= 599:
+                status = last_proxy["status_code"]
+    error_status = status if status is not None and 400 <= status <= 599 else None
+    if row.get("success") is False:
+        detail = error_message or blocked_reason or (f"HTTP {error_status}" if error_status else None)
+        return BackendToolFailure(error_status if error_status is not None else "crawl_failed", detail)
+    if error_status is not None:
+        detail = error_message or blocked_reason or f"HTTP {error_status}"
+        return BackendToolFailure(error_status, detail)
+    if blocked_reason is not None:
+        return BackendToolFailure("target_blocked", error_message or blocked_reason)
+    return None
+
+
 def check_result(result):
     value = unpack(result)
     if result.isError:
@@ -194,12 +225,24 @@ def check_result(result):
             if type(code) is not int or not 400 <= code <= 599:
                 code = "backend_error"
             raise BackendToolFailure(code, value.get("detail"))
-        if value.get("success") is False:
-            raise BackendToolFailure("crawl_failed", value.get("error_message"))
-        if isinstance(value.get("results"), list):
-            for row in value["results"]:
-                if isinstance(row, dict) and row.get("success") is False:
-                    raise BackendToolFailure("crawl_failed", row.get("error_message"))
+        if (failure := _row_failure(value)) is not None:
+            raise failure
+        results = value.get("results")
+        if isinstance(results, list):
+            failures = [(index, _row_failure(row)) for index, row in enumerate(results) if isinstance(row, dict)]
+            failed = [(index, err) for index, err in failures if err is not None]
+            if failed:
+                if len(results) == 1 or len(failed) == len(failures):
+                    raise failed[0][1]
+                for index, err in failed:
+                    row = results[index]
+                    row["success"] = False
+                    if not row.get("error_message"):
+                        row["error_message"] = str(err)
+                    row["error"] = {"code": err.code, "message": str(err), **err.details}
+                value["partial_failure"] = True
+                value["succeeded_count"] = len(failures) - len(failed)
+                value["failed_count"] = len(failed)
     return value
 
 
@@ -327,19 +370,26 @@ class AgentService:
                          "context_paragraphs": args.pop("context_paragraphs", 1)}
             if filtering == "bm25" and (not isinstance(query, str) or not query.strip()):
                 raise ToolFailure("BM25 requires a non-empty query.")
-            if wait is not None:
-                if filtering not in {"raw", "fit", "bm25"}:
-                    raise ToolFailure("Waiting supports filter_type raw, fit or bm25; llm with waiting is not supported.",
-                                      details={"parameter_path": ["filter_type"]})
+            if wait is not None and filtering not in {"raw", "fit", "bm25"}:
+                raise ToolFailure("Waiting supports filter_type raw, fit or bm25; llm with waiting is not supported.",
+                                  details={"parameter_path": ["filter_type"]})
+            status_code = None
+            if wait is not None or (filtering in {"raw", "fit", "bm25"} and revision == "0"):
                 row = await self.rendered_page(source_url, wait, markdown_filter="raw" if filtering == "bm25" else filtering)
                 text = page_markdown(row, filtering)
+                status_code = _row_http_status(row)
             else:
                 payload = check_result(await self.upstream_call("md", {**args, "f": "raw" if filtering == "bm25" else filtering,
                                                                            "q": query, "c": revision}))
                 if not isinstance(payload, dict) or not isinstance(payload.get("markdown"), str):
                     raise ToolFailure("Backend returned no Markdown.", "invalid_backend_result")
                 text = payload["markdown"]
-            metadata = {"filter_type": filtering}
+                status_code = _row_http_status(payload)
+            metadata = {
+                "filter_type": filtering,
+                "status_code": status_code,
+                "http_status_verified": status_code is not None,
+            }
             if strip_tracking:
                 metadata["original_document_id"] = self.store.put_document(text, kind="markdown", source_url=source_url)
                 text, metadata["cleanup"] = clean_markdown(text)
@@ -384,7 +434,11 @@ class AgentService:
             if not isinstance(text, str):
                 raise ToolFailure("Backend returned no HTML.", "invalid_backend_result")
             identifier = self.store.put_document(text, kind="html" if name == "html" else "documentation", source_url=source_url)
-            return json_result(document_view(self.store, identifier, **view))
+            view_payload = document_view(self.store, identifier, **view)
+            if name == "html":
+                status_code = _row_http_status(payload) if isinstance(payload, dict) else None
+                view_payload.update(status_code=status_code, http_status_verified=status_code is not None)
+            return json_result(view_payload)
         if isinstance(payload, dict):
             return json_result(self.bounded(payload, source_url=source_url))
         return result

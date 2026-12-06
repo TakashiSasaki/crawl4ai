@@ -154,6 +154,7 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_waiting_markdown_preserves_filter_modes_and_uses_fresh_css_only_crawl(self):
         self.backend.markdown = "Before context.\n\nRare astronomy discovery.\n\nAfter context.\n\nUnrelated shopping."
+        self.backend.fit_markdown = "# Fit content\n\nReadable article."
         async with self.facade() as (session, _):
             for filtering in ("raw", "fit", "bm25"):
                 args = {"url": "https://fixture.example/", "filter_type": filtering, "cache_revision": "1",
@@ -179,11 +180,13 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(params["delay_before_return_html"], 0.1)
                 self.assertEqual(params["cache_mode"]["params"], "write_only")
                 self.assertNotIn("js_code", params)
-            # Zero extra delay keeps the native /md path and existing cache semantics.
+            # Zero extra delay keeps default cache semantics (no write_only / delay_before_return_html).
             await session.call_tool("md", {"url": "https://fixture.example/", "delay_seconds": 0})
             native = [req for req in self.backend.requests if isinstance(req, t.CallToolRequest)][-1]
-            self.assertEqual(native.params.name, "md")
-            self.assertNotIn("delay_seconds", native.params.arguments)
+            self.assertEqual(native.params.name, "crawl")
+            params = native.params.arguments["crawler_config"]["params"]
+            self.assertNotIn("cache_mode", params)
+            self.assertNotIn("delay_before_return_html", params)
 
     async def test_both_extractors_and_delay_only_markdown_share_wait_configuration(self):
         async with self.facade() as (session, _):
