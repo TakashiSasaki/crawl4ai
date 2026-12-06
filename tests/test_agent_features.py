@@ -269,6 +269,30 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(rev_res.structuredContent["status_code"])
             self.assertIs(rev_res.structuredContent["http_status_verified"],False)
 
+    async def test_large_mixed_crawl_preserves_partial_failure_summary_when_bounded(self):
+        self.backend.markdown=MARKDOWN
+        self.backend.crawl_url_overrides={
+            "https://ok.example/":{"status_code":200},
+            "https://missing.example/":{"status_code":404},
+        }
+        async with self.facade() as (session,_):
+            mixed=await session.call_tool("crawl",{"urls":["https://ok.example/","https://missing.example/"]})
+            self.assertFalse(mixed.isError)
+            data=mixed.structuredContent
+            self.assertIn("document_id",data)
+            self.assertTrue(data["has_more"])
+            self.assertTrue(data["partial_failure"])
+            self.assertEqual(data["succeeded_count"],1)
+            self.assertEqual(data["failed_count"],1)
+            content=""; offset=0
+            while offset is not None:
+                part=(await session.call_tool("read_document",{"document_id":data["document_id"],"offset":offset})).structuredContent
+                content+=part["content"]; offset=part["next_offset"]
+            reconstructed=json.loads(content)
+            self.assertTrue(reconstructed["results"][0]["success"])
+            self.assertFalse(reconstructed["results"][1]["success"])
+            self.assertEqual(reconstructed["results"][1]["error"]["code"],404)
+
     async def test_blocked_proxy_stats_and_timeout_failures_are_classified(self):
         async with self.facade() as (session,_):
             self.backend.crawl_status_code=200

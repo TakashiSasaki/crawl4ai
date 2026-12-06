@@ -294,8 +294,12 @@ class AgentService:
         if len(serialized) <= 16000:
             return value
         identifier = self.store.put_document(serialized, kind="json", source_url=source_url)
-        return {**document_view(self.store, identifier),
-                "notice": "Complete JSON stored. content is a text chunk; reconstruct with read_document before parsing JSON."}
+        result = {**document_view(self.store, identifier),
+                  "notice": "Complete JSON stored. content is a text chunk; reconstruct with read_document before parsing JSON."}
+        for key in ("partial_failure", "succeeded_count", "failed_count"):
+            if key in value:
+                result[key] = value[key]
+        return result
 
     async def call_tool(self, request):
         name = request.params.name
