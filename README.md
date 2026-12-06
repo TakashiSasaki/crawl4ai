@@ -281,3 +281,5 @@ MCP and application access policies are configured separately.
 `deploy/icons.caddy` provides the `crawl4ai_mcp_icons` snippet. Import its
 file and then invoke the snippet with the absolute `web/` directory inside the
 existing site block. Preserve the existing MCP and application access rules.
+
+arm の本番配置は [ルートファイルシステムへのデプロイ手順](deploy/rootfs/README.md) を参照してください。

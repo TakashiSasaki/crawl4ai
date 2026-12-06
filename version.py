@@ -7,6 +7,9 @@ UPSTREAM_VERSION = (ROOT / "upstream-version.txt").read_text().strip()
 
 
 def version() -> str:
+    installed_version = ROOT / "build-version.txt"
+    if installed_version.is_file():
+        return installed_version.read_text().strip()
     try:
         revision = subprocess.check_output(
             ["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
