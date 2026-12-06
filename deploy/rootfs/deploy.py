@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -219,22 +220,57 @@ def verify_http(release):
             raise RuntimeError(f"Unexpected version or health from {app}")
 
 
+def rewrite_service_unit(original: str, target_root: str, unit_label) -> str:
+    lines = original.splitlines(keepends=True)
+    wd_indices = [i for i, line in enumerate(lines) if re.match(r"^WorkingDirectory=", line)]
+    exec_indices = [i for i, line in enumerate(lines) if re.match(r"^ExecStart=", line)]
+    if len(wd_indices) != 1 or len(exec_indices) != 1:
+        raise RuntimeError(f"Unexpected service paths in {unit_label}")
+    wd_match = re.match(r"^WorkingDirectory=(/[^\s]+)\r?\n?$", lines[wd_indices[0]])
+    exec_match = re.match(r"^ExecStart=(.+?)(\r?\n?)$", lines[exec_indices[0]])
+    if not wd_match or not exec_match:
+        raise RuntimeError(f"Unexpected service paths in {unit_label}")
+    old_root = wd_match.group(1).rstrip("/")
+    if not old_root:
+        raise RuntimeError(f"Unexpected service paths in {unit_label}")
+    try:
+        tokens = shlex.split(exec_match.group(1))
+    except ValueError as error:
+        raise RuntimeError(f"Unexpected service paths in {unit_label}") from error
+    prefix = old_root + "/"
+    matched = [tok for tok in tokens if tok == old_root or tok.startswith(prefix)]
+    if not 1 <= len(matched) <= 2:
+        raise RuntimeError(f"Unexpected service paths in {unit_label}")
+    for tok in tokens:
+        if (tok.startswith("/data/") or tok.startswith(str(RELEASES) + "/")) and not (
+            tok == old_root or tok.startswith(prefix)
+        ):
+            raise RuntimeError(f"Mixed service paths in {unit_label}")
+    updated_tokens = [
+        target_root if tok == old_root else (target_root + tok[len(old_root):] if tok.startswith(prefix) else tok)
+        for tok in tokens
+    ]
+    lines[wd_indices[0]] = f"WorkingDirectory={target_root}" + ("\n" if lines[wd_indices[0]].endswith("\n") else "")
+    lines[exec_indices[0]] = "ExecStart=" + shlex.join(updated_tokens) + exec_match.group(2)
+    return "".join(lines)
+
+
 def install_configs(release, metadata):
+    pending = []
     for app, unit in zip(APPS, SERVICE_CONFIGS):
-        original = unit.read_text()
-        match = re.search(r"(?m)^WorkingDirectory=(/[^\s]+)$", original)
-        if not match or original.count(match[1]) != 2:
-            raise RuntimeError(f"Unexpected service paths in {unit}")
-        save(unit, original.replace(match[1], str(release / app)).encode())
+        updated_unit = rewrite_service_unit(unit.read_text(), str(release / app), unit)
+        pending.append((unit, updated_unit.encode()))
     profile, count = re.subn(r'(?m)^(\s*command: "?)/[^"\s]+/run\.sh("?[ \t]*)$',
                              rf"\g<1>{release}/searxng/run.sh\g<2>", PROFILE.read_text())
     if count != 1:
         raise RuntimeError("Unexpected SearXNG tunnel command")
-    save(PROFILE, profile.encode())
-    save(CADDY, Path(metadata["caddy"]).read_bytes())
+    pending.append((PROFILE, profile.encode()))
+    pending.append((CADDY, Path(metadata["caddy"]).read_bytes()))
     bridge = (release / "crawl4ai/stdio_http_bridge.py").read_bytes()
     if bridge != BRIDGE.read_bytes():
-        save(BRIDGE, bridge)
+        pending.append((BRIDGE, bridge))
+    for path, content in pending:
+        save(path, content)
 
 
 def activate(release):
