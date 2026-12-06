@@ -12,7 +12,7 @@ health before acting; do not treat the recorded version/UID as universal.
   directory: `docker-compose.yml` and `verify.py`. Keep these copies aligned.
   Secrets, logs, cached data and evidence remain outside Git. The original
   inactive SSE relay is preserved in the repository's `legacy/` directory.
-- Container: `crawl4ai`, image `unclecode/crawl4ai:latest`; observed v0.9.5 ARM64.
+- Container: `crawl4ai`, official v0.9.6 ARM64 image. Compose pins the manifest digest recorded in `deploy/backend/upstream-image.json`.
 - REST: `http://127.0.0.1:11235`, SSE: `/mcp/sse`.
 - Cache bind: `/home/ubuntu/.crawl4ai_cache` to
   `/home/appuser/.crawl4ai`; SQLite: `crawl4ai.db`.

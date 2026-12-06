@@ -15,11 +15,12 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import Server
 from mcp.server.sse import SseServerTransport
 from starlette.applications import Starlette
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 import uvicorn
 
 from server import Settings, create_app, read_authorization
+from version import UPSTREAM_VERSION
 
 logging.getLogger("mcp.client.sse").setLevel(logging.CRITICAL)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -55,6 +56,7 @@ class FixtureBackend:
         self.fail_next_connection = False
         self.active = 0
         self.max_active = 0
+        self.health_version = UPSTREAM_VERSION
         self.tool = t.Tool(
             name="echo", description="Fixture tool", inputSchema={
                 "type": "object", "properties": {"value": {"type": "string"}},
@@ -131,6 +133,10 @@ class FixtureBackend:
 
         async def app(scope, receive, send):
             if scope["type"] == "http":
+                if scope["path"] == "/health":
+                    if self.health_version is None:
+                        return await Response(status_code=503)(scope, receive, send)
+                    return await JSONResponse({"status": "ok", "version": self.health_version})(scope, receive, send)
                 header = dict(scope["headers"]).get(b"authorization", b"").decode()
                 self.authorizations.append((scope["method"], header))
                 if header != "Bearer fixture-only-secret":
@@ -238,6 +244,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.backend.fail_next_connection = True
             result = await session.call_tool("echo", {"value": "fail-once"})
             self.assertTrue(result.isError)
+            self.assertEqual(result.structuredContent["error"]["reason"], "backend_transport_failure")
             serialized = result.model_dump_json()
             self.assertNotIn("internal body", serialized)
             self.assertNotIn("fixture-only-secret", serialized)
@@ -288,6 +295,20 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.get(path)).status_code, 404, path)
                 self.assertEqual((await client.get("/healthz")).headers["cache-control"], "no-store")
                 self.assertEqual((await client.get("/")).status_code, 200)
+
+    async def test_health_separates_observed_backend_identity_from_adapter_build(self):
+        async with self.adapter() as (_, init, port):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+                for observed, status in ((UPSTREAM_VERSION, "ok"), ("9.9.9", "version_mismatch"),
+                                         (None, "unverified")):
+                    with self.subTest(status=status):
+                        self.backend.health_version = observed
+                        response = await client.get("/healthz")
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json()["version"], init.serverInfo.version)
+                        self.assertEqual(response.json()["upstream_version"], observed)
+                        self.assertEqual(response.json()["upstream_expected_version"], UPSTREAM_VERSION)
+                        self.assertEqual(response.json()["upstream_status"], status)
 
     async def test_stateless_transport_uses_json_and_does_not_create_session_ids(self):
         async with self.adapter() as (_, _, port):

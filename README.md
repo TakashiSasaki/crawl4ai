@@ -1,7 +1,7 @@
 # Crawl4AI MCP for agents
 
 GitHub: [TakashiSasaki/crawl4ai-mcp](https://github.com/TakashiSasaki/crawl4ai-mcp)
-（非公開）。Crawl4AI v0.9.5を既存バックエンドとして使用し、AIエージェント向けの
+（非公開）。Crawl4AI v0.9.6を既存バックエンドとして使用し、AIエージェント向けの
 返却量制御・文書保存・成果物URL・抽出ツールを提供します。
 
 | 利用元 | 経路 |
@@ -256,8 +256,11 @@ ChatGPT用には `stdio_http_bridge.py` を既存
 `CRAWL4AI_HTTP_PORT`・`CRAWL4AI_UPSTREAM_SSE_URL`・各タイムアウトと並列数。
 stdioブリッジのローカル接続先は `CRAWL4AI_HTTP_BRIDGE_URL` です。
 
-バージョンは `0.9.5+local.<commit>[.dirty]`。再起動後に `/healthz` とMCPの
-`serverInfo.version` がコミットに一致することを確認します。運用スキルは
+アダプター版は `0.9.6+local.<commit>[.dirty]`。再起動後に `/healthz` とMCPの
+`serverInfo.version` で確認します。`/healthz` の `upstream_version` はバックエンドの
+実測値で、`upstream_status` は期待版との一致、版ずれ、確認不能を示します。
+既知ツールのエラー応答と操作ログには、取得先の拒否・チャレンジ、ブラウザの
+ナビゲーション失敗、バックエンド通信障害を示す `reason` が入ります。運用スキルは
 `skills/crawl4ai-service/` と `~/.codex/skills/crawl4ai-service/` を同期します。
 
 ロールバックでは元のstdioブリッジとCaddy設定を復元し、上流バックエンドがreadyで

@@ -173,7 +173,9 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("crawl4ai_http.operations",level="INFO") as captured:
                 result=await session.call_tool("md",{"url":"https://error.example/"})
             self.assertTrue(result.isError); self.assertEqual(result.structuredContent["error"]["code"],403)
+            self.assertEqual(result.structuredContent["error"]["reason"], "target_access_denied")
             self.assertIn("status=error",captured.output[0]); self.assertIn("error_code=403",captured.output[0])
+            self.assertIn("reason=target_access_denied", captured.output[0])
             self.assertNotIn("error.example",str(captured.output)); self.assertNotIn("Access denied",str(captured.output))
 
     async def test_artifact_metadata_download_authorization_and_binary_opt_in(self):

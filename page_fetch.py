@@ -9,7 +9,7 @@ import re
 
 import soupsieve
 
-from tool_errors import ToolFailure
+from tool_errors import BackendToolFailure, ToolFailure
 
 
 WAIT_PROPERTIES = {
@@ -73,7 +73,7 @@ def crawl_arguments(url, wait, *, markdown_filter=None):
 def wait_failure(error, wait):
     if wait is None or wait["selector"] is None:
         return error
-    message = str(error)
+    message = error.backend_detail if isinstance(error, BackendToolFailure) else str(error)
     if "Wait condition failed:" in message and re.search(r"Timeout after [\d.]+ms waiting for selector", message):
         return ToolFailure("wait_for_selector was not satisfied before wait_timeout_ms. "
                            "Check the CSS selector or increase the timeout within its limit.", "wait_timeout",

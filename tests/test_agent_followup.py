@@ -233,3 +233,4 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
             failure = await session.call_tool("md", {"url": "https://fixture.example/", "wait_for_selector": "body"})
             self.assertTrue(failure.isError)
             self.assertEqual(failure.structuredContent["error"]["code"], "crawl_failed")
+            self.assertEqual(failure.structuredContent["error"]["reason"], "navigation_failed")

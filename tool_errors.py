@@ -17,6 +17,47 @@ class ToolFailure(ValueError):
         self.details = details or {}
 
 
+class UpstreamUnavailable(ToolFailure):
+    """A redacted adapter-to-backend failure."""
+
+
+class BackendToolFailure(ToolFailure):
+    """Classify native crawl failures without forwarding upstream bodies."""
+
+    def __init__(self, code, detail):
+        diagnostic = detail[:8192] if isinstance(detail, str) else ""
+        if diagnostic.startswith("{"):
+            try:
+                decoded = json.loads(diagnostic)
+            except ValueError:
+                pass
+            else:
+                if isinstance(decoded, dict) and isinstance(decoded.get("detail"), str):
+                    diagnostic = decoded["detail"]
+        self.backend_detail = diagnostic
+        if code == 504 and diagnostic.casefold() == "upstream request timed out":
+            reason = "backend_timeout"
+            message = "The Crawl4AI backend timed out while running the tool."
+        elif re.search(r"\b(?:captcha|datadome|anti-bot challenge|challenge detected|challenge page)\b",
+                     diagnostic, re.I):
+            reason = "target_challenge"
+            message = "The target site returned an anti-bot challenge."
+        elif code == 429 or re.search(r"\bHTTP (?:error )?429\b", diagnostic, re.I):
+            reason = "target_rate_limited"
+            message = "The target site rate-limited the request."
+        elif re.search(r"\b(?:HTTP (?:error )?403|access denied|forbidden)\b", diagnostic, re.I):
+            reason = "target_access_denied"
+            message = "The target site denied access."
+        elif re.search(r"\b(?:net::ERR_[A-Z_]+|page\.goto|navigation (?:failed|timeout|error))\b",
+                       diagnostic, re.I):
+            reason = "navigation_failed"
+            message = "The browser could not navigate to the target page."
+        else:
+            reason = "backend_reported_error"
+            message = "The Crawl4AI backend reported a tool failure."
+        super().__init__(message, code, details={"reason": reason})
+
+
 def safe_name(value) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", "?", str(value))[:80]
 

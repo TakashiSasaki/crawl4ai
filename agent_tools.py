@@ -25,7 +25,7 @@ from content_store import ContentStore
 from content_cleanup import block_markdown, clean_markdown
 from documents import bm25_context, document_view
 from page_fetch import WAIT_PROPERTIES, crawl_arguments, first_page, page_markdown, pop_wait_options, wait_failure
-from tool_errors import ToolFailure, argument_failure
+from tool_errors import BackendToolFailure, ToolFailure, argument_failure
 
 LOGGER = logging.getLogger("crawl4ai_http.operations")
 REQUEST_META = ContextVar("request_meta", default=None)
@@ -187,16 +187,19 @@ def unpack(result):
 def check_result(result):
     value = unpack(result)
     if result.isError:
-        raise ToolFailure("The backend tool reported an error.", "backend_error")
+        raise BackendToolFailure("backend_error", value)
     if isinstance(value, dict):
         if value.get("error"):
-            raise ToolFailure(str(value.get("detail", "Backend request failed"))[:1500], value["error"])
+            code = value["error"]
+            if type(code) is not int or not 400 <= code <= 599:
+                code = "backend_error"
+            raise BackendToolFailure(code, value.get("detail"))
         if value.get("success") is False:
-            raise ToolFailure(str(value.get("error_message", "Crawl failed"))[:1500], "crawl_failed")
+            raise BackendToolFailure("crawl_failed", value.get("error_message"))
         if isinstance(value.get("results"), list):
             for row in value["results"]:
-                if row.get("success") is False:
-                    raise ToolFailure(str(row.get("error_message", "Crawl failed"))[:1500], "crawl_failed")
+                if isinstance(row, dict) and row.get("success") is False:
+                    raise BackendToolFailure("crawl_failed", row.get("error_message"))
     return value
 
 
@@ -258,6 +261,7 @@ class AgentService:
         meta_token = REQUEST_META.set(request.params.meta)
         outcome = "error"
         code = None
+        reason = None
         size = 0
         try:
             if name in self.disabled_tools:
@@ -287,6 +291,7 @@ class AgentService:
             raise
         except (ToolFailure, ValueError) as error:
             code = getattr(error, "code", "invalid_arguments")
+            reason = getattr(error, "details", {}).get("reason")
             result = json_result({"error": {"code": code, "message": str(error)[:1500],
                                             **getattr(error, "details", {})},
                                   "operation_id": operation_id}, error=True)
@@ -298,8 +303,8 @@ class AgentService:
         finally:
             REQUEST_META.reset(meta_token)
             safe_name = name if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) else "invalid_name"
-            LOGGER.info("tool_call operation_id=%s tool=%s status=%s error_code=%s elapsed_ms=%.1f response_chars=%d",
-                        operation_id, safe_name, outcome, code, (time.monotonic()-started)*1000, size)
+            LOGGER.info("tool_call operation_id=%s tool=%s status=%s error_code=%s reason=%s elapsed_ms=%.1f response_chars=%d",
+                        operation_id, safe_name, outcome, code, reason, (time.monotonic()-started)*1000, size)
 
     async def execute(self, name, args):
         if name == "read_document":

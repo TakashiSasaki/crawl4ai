@@ -12,11 +12,13 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 from typing import Any
 from urllib.parse import urlsplit
 
 import anyio
+import httpx
 from mcp import ClientSession, McpError, types as t
 from mcp.client.sse import sse_client
 from mcp.server.lowlevel import Server
@@ -32,6 +34,7 @@ import uvicorn
 from version import UPSTREAM_VERSION, version
 from content_store import ContentStore
 from agent_tools import AgentService
+from tool_errors import UpstreamUnavailable
 from mcp.server.transport_security import TransportSecurityMiddleware
 
 LOGGER = logging.getLogger("crawl4ai_http")
@@ -96,10 +99,6 @@ def leaf_errors(error: Exception) -> list[BaseException]:
     return [error]
 
 
-class UpstreamUnavailable(Exception):
-    """A deliberately redacted transport error, safe to return to MCP clients."""
-
-
 class Upstream:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -113,7 +112,8 @@ class Upstream:
             with anyio.fail_after(self.settings.queue_timeout):
                 await self.limiter.acquire()
         except TimeoutError:
-            raise UpstreamUnavailable("Crawl4AI is busy; try again later.") from None
+            raise UpstreamUnavailable("Crawl4AI is busy; try again later.", "backend_busy",
+                                      details={"reason": "queue_timeout"}) from None
         try:
             with anyio.fail_after(self.settings.call_timeout):
                 header = read_authorization(self.settings.auth_file)
@@ -142,8 +142,11 @@ class Upstream:
             rpc_errors = [e for e in errors if isinstance(e, McpError)]
             if len(errors) == 1 and rpc_errors:
                 raise rpc_errors[0] from None
-            LOGGER.warning("Upstream MCP operation failed (%s)", type(error).__name__)
-            raise UpstreamUnavailable("Crawl4AI is temporarily unavailable; try again later.") from None
+            timed_out = any(isinstance(leaf, (TimeoutError, httpx.TimeoutException)) for leaf in errors)
+            reason = "backend_timeout" if timed_out else "backend_transport_failure"
+            LOGGER.warning("Upstream MCP operation failed reason=%s", reason)
+            raise UpstreamUnavailable("Crawl4AI is temporarily unavailable; try again later.",
+                                      "backend_unavailable", details={"reason": reason}) from None
         finally:
             self.limiter.release()
 
@@ -225,8 +228,25 @@ def create_app(settings: Settings | None = None) -> Starlette:
             yield
 
     async def health(request: Request):
+        health_url = urlsplit(settings.upstream_sse_url)._replace(path="/health").geturl()
+        observed = None
+        try:
+            with anyio.fail_after(2):
+                async with httpx.AsyncClient(trust_env=False) as client:
+                    response = await client.get(health_url)
+                    response.raise_for_status()
+                    payload = response.json()
+                    if isinstance(payload, dict) and payload.get("status") == "ok":
+                        candidate = payload.get("version")
+                        if isinstance(candidate, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,64}", candidate):
+                            observed = candidate
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            pass
         return JSONResponse(
-            {"status": "ok", "version": build_version, "upstream_version": UPSTREAM_VERSION,
+            {"status": "ok", "version": build_version, "upstream_version": observed,
+             "upstream_expected_version": UPSTREAM_VERSION,
+             "upstream_status": ("unverified" if observed is None else
+                                 "ok" if observed == UPSTREAM_VERSION else "version_mismatch"),
              "transport": "streamable-http", "upstream_transport": "sse"},
             headers={"Cache-Control": "no-store"},
         )

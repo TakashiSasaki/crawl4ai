@@ -19,8 +19,7 @@ MCP catalog while repairing a connection.
   The relay uses four worker threads and locked stdout writes. Preserve concurrent
   request handling and JSON-RPC IDs; a blocking stdin-to-HTTP loop serializes
   parallel agent calls and can create client timeouts.
-- Native upstream: authenticated `127.0.0.1:11235/mcp/sse`, Crawl4AI v0.9.5 at
-  setup. The facade reads the full Bearer value from
+- Native upstream: authenticated `127.0.0.1:11235/mcp/sse`, Crawl4AI v0.9.6 in the current pinned deployment. The facade reads the full Bearer value from
   `/home/ubuntu/crawl4ai-service/.mcp-authorization` (0600). Keep it private.
 - Upstream cache: `/home/ubuntu/.crawl4ai_cache`, owned by the actual container
   worker UID. Do not open its SQLite from the host's different UID.
@@ -28,8 +27,10 @@ MCP catalog while repairing a connection.
   ubuntu. Preserve `content.sqlite3`, `artifacts/` and `.download-key` together.
   No automatic expiry/eviction. Stored/last-seen timestamps describe snapshot
   capture, not proof of a new origin fetch.
-- Build identity: `0.9.5+local.<short-sha>[.dirty]` from `upstream-version.txt`
-  and Git; compare startup, `/healthz` and MCP initialize after deployment.
+- Build identity: `0.9.6+local.<short-sha>[.dirty]` from `upstream-version.txt`
+  and Git. Compare startup and MCP initialize with the adapter version in
+  `/healthz`. The same response shows the backend version observed at `/health`
+  and whether it agrees with the expected version.
 
 The installed skill and `skills/crawl4ai-service/` in this repository must match.
 Never stage the entire unrelated `~/.codex` checkout to publish skill changes.
@@ -131,8 +132,8 @@ token. REST/admin/native SSE are not exposed. Preserve Fail2Ban all-port bans
 and existing ISP exemptions. No empty GET SSE subscription is opened: GET is
 405 and HEAD is a lightweight 200 (within the existing MCP network policy).
 
-Operation logs record only operation ID, tool, outcome, error code, elapsed time
-and response size. Do not add arguments, content, authorization or download URLs.
+Operation logs record only operation ID, tool, outcome, error code, classified
+reason, elapsed time and response size. Do not add arguments, content, authorization or download URLs.
 Client disconnection from the former empty SSE subscriptions produced Caddy
 broken-pipe noise; do not mistake that for backend tool execution failure.
 
