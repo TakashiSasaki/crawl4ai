@@ -273,6 +273,34 @@ def install_configs(release, metadata):
         save(path, content)
 
 
+def bridge_needs_restart(backup):
+    if BRIDGE.read_bytes() != (backup / BRIDGE.name).read_bytes():
+        return True
+    info = {}
+    raw = output(
+        "systemctl", "--user", "show", "tunnel-client@crawl4ai.service",
+        "--property=ActiveState,MainPID",
+    )
+    for line in raw.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            info[key] = value
+    if info.get("ActiveState") != "active":
+        return True
+    try:
+        main_pid = int(info.get("MainPID", "0"))
+    except ValueError:
+        return True
+    if main_pid <= 0:
+        return True
+    try:
+        proc_start_ns = Path(f"/proc/{main_pid}").stat().st_mtime_ns
+        bridge_stat = BRIDGE.stat()
+    except OSError:
+        return True
+    return max(bridge_stat.st_mtime_ns, bridge_stat.st_ctime_ns) >= proc_start_ns
+
+
 def activate(release):
     release = release.resolve()
     if release.parent != RELEASES:
@@ -303,7 +331,7 @@ def activate(release):
             raise RuntimeError("The existing search retrieval time changed")
         until(lambda: verify_http(release))
         tunnels = ["searxng"]
-        if BRIDGE.read_bytes() != (backup / BRIDGE.name).read_bytes():
+        if bridge_needs_restart(backup):
             tunnels.append("crawl4ai")
         for app in tunnels:
             until(lambda: check_idle(app))

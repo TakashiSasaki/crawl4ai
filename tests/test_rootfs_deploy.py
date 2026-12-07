@@ -96,6 +96,121 @@ class RootfsDeployUnitTests(unittest.TestCase):
             self.assertEqual(caddy_dst.read_text(), "# old caddy\n")
             self.assertEqual(bridge_dst.read_text(), "# old bridge\n")
 
+    def test_bridge_needs_restart_detects_stale_process_even_when_file_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = root / "sse_stdio_bridge.py"
+            backup = root / "rollback"
+            backup.mkdir()
+            bridge.write_bytes(b"same-content")
+            (backup / bridge.name).write_bytes(b"same-content")
+
+            bridge_stat = bridge.stat()
+            older_proc = mock.Mock(st_mtime_ns=bridge_stat.st_mtime_ns - 1_000_000)
+            newer_proc = mock.Mock(st_mtime_ns=max(bridge_stat.st_mtime_ns, bridge_stat.st_ctime_ns) + 1_000_000)
+
+            real_stat = Path.stat
+
+            def fake_stat(self, *args, **kwargs):
+                if str(self) == "/proc/4321":
+                    return proc_stat_result
+                return real_stat(self, *args, **kwargs)
+
+            with mock.patch.object(DEPLOY, "BRIDGE", bridge), mock.patch.object(Path, "stat", fake_stat):
+                proc_stat_result = older_proc
+                with mock.patch.object(DEPLOY, "output", return_value="ActiveState=active\nMainPID=4321"):
+                    self.assertTrue(DEPLOY.bridge_needs_restart(backup))
+
+                proc_stat_result = newer_proc
+                with mock.patch.object(DEPLOY, "output", return_value="ActiveState=active\nMainPID=4321"):
+                    self.assertFalse(DEPLOY.bridge_needs_restart(backup))
+
+                with mock.patch.object(DEPLOY, "output", return_value="ActiveState=inactive\nMainPID=0"):
+                    self.assertTrue(DEPLOY.bridge_needs_restart(backup))
+
+                with mock.patch.object(DEPLOY, "output", return_value="ActiveState=active\nMainPID=99999999"):
+                    def missing_proc(self, *args, **kwargs):
+                        if str(self) == "/proc/99999999":
+                            raise FileNotFoundError(str(self))
+                        return real_stat(self, *args, **kwargs)
+
+                    with mock.patch.object(Path, "stat", missing_proc):
+                        self.assertTrue(DEPLOY.bridge_needs_restart(backup))
+
+    def test_bridge_needs_restart_returns_true_when_bytes_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = root / "sse_stdio_bridge.py"
+            backup = root / "rollback"
+            backup.mkdir()
+            bridge.write_bytes(b"new-content")
+            (backup / bridge.name).write_bytes(b"old-content")
+
+            with mock.patch.object(DEPLOY, "BRIDGE", bridge):
+                self.assertTrue(DEPLOY.bridge_needs_restart(backup))
+
+    def test_activate_checks_idle_and_restarts_crawl4ai_when_bridge_process_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            releases = root / "releases"
+            release = releases / "20261207.test"
+            (release / "searxng").mkdir(parents=True)
+            (release / "searxng/compose.rootfs.yaml").write_text("services: {}\n")
+            prev_compose = root / "prev-compose.yaml"
+            prev_compose.write_text("services: {}\n")
+            caddy_src = root / "staged.caddy"
+            caddy_src.write_text(":80 {}\n")
+
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir()
+            configs = []
+            for name in ("Caddyfile", "searxng.yaml", "sse_stdio_bridge.py", "crawl4ai-mcp-http.service", "searxng-mcp-http.service"):
+                p = cfg_dir / name
+                p.write_text(f"# {name}\n")
+                configs.append(p)
+            bridge_cfg = cfg_dir / "sse_stdio_bridge.py"
+
+            baseline = {str(p): DEPLOY.configuration_hash(p) for p in configs}
+            (release / "ready.json").write_text(
+                DEPLOY.json.dumps({
+                    "baseline": baseline,
+                    "previous_compose": str(prev_compose),
+                    "caddy": str(caddy_src),
+                })
+            )
+
+            events = []
+
+            def fake_check_idle(app):
+                events.append(("check_idle", app))
+
+            def fake_service(*args):
+                events.append(("service", args))
+
+            with mock.patch.multiple(
+                DEPLOY,
+                BASE=root,
+                RELEASES=releases,
+                CONFIGS=tuple(configs),
+                BRIDGE=bridge_cfg,
+                previous_compose=lambda: prev_compose,
+                check_idle=fake_check_idle,
+                check_cache_secret=lambda _cfg: None,
+                existing_cache_probe=lambda: "2026-12-07T00:00:00Z",
+                install_configs=lambda _rel, _meta: None,
+                service=fake_service,
+                compose=lambda *_args: None,
+                verify_http=lambda _rel: None,
+                bridge_needs_restart=lambda _backup: True,
+            ):
+                DEPLOY.activate(release)
+
+            self.assertIn(("service", ("restart", "tunnel-client@crawl4ai.service")), events)
+            restart_idx = events.index(("service", ("restart", "tunnel-client@crawl4ai.service")))
+            self.assertEqual(events[restart_idx - 1], ("check_idle", "crawl4ai"))
+            self.assertEqual(events[restart_idx + 1], ("check_idle", "crawl4ai"))
+            self.assertEqual((root / "current").resolve(), release.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()
