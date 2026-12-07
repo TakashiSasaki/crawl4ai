@@ -15,6 +15,7 @@ import time
 import uuid
 from urllib.parse import urljoin, urlsplit
 
+import anyio
 from bs4 import BeautifulSoup
 from jsonschema import Draft202012Validator, ValidationError
 from mcp import McpError, types as t
@@ -263,10 +264,26 @@ def normalize_arguments(name, arguments):
 
 
 class AgentService:
-    def __init__(self, upstream, store: ContentStore, disabled_tools=("execute_js",)):
+    def __init__(self, upstream, store: ContentStore, disabled_tools=("execute_js",), *, tool_catalog_ttl: float = 300.0):
         self.upstream = upstream
         self.store = store
         self.disabled_tools = set(disabled_tools)
+        self._tool_catalog_ttl = tool_catalog_ttl
+        self._tool_catalog: dict[str, t.Tool] | None = None
+        self._tool_catalog_expires_at: float = 0.0
+        self._tool_catalog_lock = anyio.Lock()
+
+    async def _get_upstream_tools(self, *, force_refresh: bool = False) -> dict[str, t.Tool]:
+        async with self._tool_catalog_lock:
+            now = time.monotonic()
+            if not force_refresh and self._tool_catalog is not None and now < self._tool_catalog_expires_at:
+                return self._tool_catalog
+            catalog = await self.upstream.request(t.ListToolsRequest(method="tools/list"), t.ListToolsResult)
+            tools = {tool.name: tool_schema(tool) for tool in catalog.tools}
+            if self._tool_catalog_ttl > 0:
+                self._tool_catalog = tools
+                self._tool_catalog_expires_at = time.monotonic() + self._tool_catalog_ttl
+            return tools
 
     async def upstream_call(self, name, args):
         req = t.CallToolRequest(method="tools/call", params=t.CallToolRequestParams(name=name, arguments=args, _meta=REQUEST_META.get()))
@@ -317,8 +334,10 @@ class AgentService:
             # Reuse native schemas, then apply only the documented facade changes.
             tools = {tool.name: tool for tool in new_tools()}
             if name not in tools:
-                catalog = await self.upstream.request(t.ListToolsRequest(method="tools/list"), t.ListToolsResult)
-                tools.update({tool.name: tool_schema(tool) for tool in catalog.tools})
+                upstream_tools = await self._get_upstream_tools()
+                if name not in upstream_tools:
+                    upstream_tools = await self._get_upstream_tools(force_refresh=True)
+                tools.update(upstream_tools)
             if name not in tools:
                 raise ToolFailure("Unknown tool.", "unknown_tool")
             if name in KNOWN_TOOLS or name in {"read_document", "extract_by_selector", "extract_json"}:
@@ -338,9 +357,10 @@ class AgentService:
             raise
         except (ToolFailure, ValueError) as error:
             code = getattr(error, "code", "invalid_arguments")
-            reason = getattr(error, "details", {}).get("reason")
-            result = json_result({"error": {"code": code, "message": str(error)[:1500],
-                                            **getattr(error, "details", {})},
+            details = dict(getattr(error, "details", {}))
+            details.setdefault("retryable", False)
+            reason = details.get("reason")
+            result = json_result({"error": {"code": code, "message": str(error)[:1500], **details},
                                   "operation_id": operation_id}, error=True)
             size = len(result.model_dump_json())
             return result

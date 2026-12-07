@@ -385,6 +385,38 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                 response=await client.get("/mcp",headers={"Accept":"text/event-stream"})
                 self.assertEqual(response.status_code,405)
 
+    async def test_retryability_precondition_failures_and_catalog_caching(self):
+        async with self.facade() as (session,_):
+            for status,expected_reason,expected_retryable in [
+                (406,"target_http_error",False),
+                (412,"target_http_error",False),
+                (451,"target_http_error",False),
+                (429,"target_rate_limited",True),
+                (503,"target_server_error",True),
+            ]:
+                with self.subTest(status=status):
+                    self.backend.crawl_status_code=status
+                    result=await session.call_tool("md",{"url":"https://status.example/page"})
+                    self.assertTrue(result.isError)
+                    err=result.structuredContent["error"]
+                    self.assertEqual(err["code"],status)
+                    self.assertEqual(err["reason"],expected_reason)
+                    self.assertIs(err["retryable"],expected_retryable)
+                    if expected_retryable:
+                        self.assertGreater(err["retry_after_seconds"],0)
+                    else:
+                        self.assertNotIn("retry_after_seconds",err)
+
+            self.backend.crawl_status_code=None
+            self.backend.crawl_error="Blocked by anti-bot protection: Turnstile"
+            challenge=await session.call_tool("md",{"url":"https://challenge.example/"})
+            self.assertTrue(challenge.isError)
+            self.assertEqual(challenge.structuredContent["error"]["reason"],"target_challenge")
+            self.assertIs(challenge.structuredContent["error"]["retryable"],False)
+
+            list_requests=[r for r in self.backend.requests if isinstance(r,t.ListToolsRequest)]
+            self.assertEqual(len(list_requests),1)
+
 
 class PersistenceAndDocumentTests(unittest.TestCase):
     def test_store_and_download_links_survive_reopen_without_expiry(self):

@@ -48,7 +48,7 @@ class Settings:
     call_timeout: float = 120
     connect_timeout: float = 10
     max_concurrency: int = 4
-    queue_timeout: float = 5
+    queue_timeout: float = 30
     port: int = 8784
     storage_dir: Path = Path("/home/ubuntu/.local/share/crawl4ai-mcp")
     public_base_url: str = "https://crawl4ai.moukaeritai.work"
@@ -75,7 +75,7 @@ class Settings:
             call_timeout=float(os.environ.get("CRAWL4AI_CALL_TIMEOUT", "120")),
             connect_timeout=float(os.environ.get("CRAWL4AI_CONNECT_TIMEOUT", "10")),
             max_concurrency=int(os.environ.get("CRAWL4AI_MAX_CONCURRENCY", "4")),
-            queue_timeout=float(os.environ.get("CRAWL4AI_QUEUE_TIMEOUT", "5")),
+            queue_timeout=float(os.environ.get("CRAWL4AI_QUEUE_TIMEOUT", "30")),
             port=int(os.environ.get("CRAWL4AI_HTTP_PORT", "8784")),
             storage_dir=Path(os.environ.get("CRAWL4AI_CONTENT_DIR", str(cls.storage_dir))),
             public_base_url=os.environ.get("CRAWL4AI_PUBLIC_BASE_URL", cls.public_base_url),
@@ -113,7 +113,7 @@ class Upstream:
                 await self.limiter.acquire()
         except TimeoutError:
             raise UpstreamUnavailable("Crawl4AI is busy; try again later.", "backend_busy",
-                                      details={"reason": "queue_timeout"}) from None
+                                      details={"reason": "queue_timeout", "retryable": True, "retry_after_seconds": 5}) from None
         try:
             with anyio.fail_after(self.settings.call_timeout):
                 header = read_authorization(self.settings.auth_file)
@@ -146,7 +146,8 @@ class Upstream:
             reason = "backend_timeout" if timed_out else "backend_transport_failure"
             LOGGER.warning("Upstream MCP operation failed reason=%s", reason)
             raise UpstreamUnavailable("Crawl4AI is temporarily unavailable; try again later.",
-                                      "backend_unavailable", details={"reason": reason}) from None
+                                      "backend_unavailable",
+                                      details={"reason": reason, "retryable": True, "retry_after_seconds": 5}) from None
         finally:
             self.limiter.release()
 

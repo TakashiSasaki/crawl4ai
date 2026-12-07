@@ -269,6 +269,10 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             busy = await session.call_tool("echo", {"value": "two"})
             self.assertTrue(busy.isError)
             self.assertIn("busy", busy.content[0].text)
+            self.assertEqual(busy.structuredContent["error"]["code"], "backend_busy")
+            self.assertEqual(busy.structuredContent["error"]["reason"], "queue_timeout")
+            self.assertIs(busy.structuredContent["error"]["retryable"], True)
+            self.assertEqual(busy.structuredContent["error"]["retry_after_seconds"], 5)
             await slow
             self.assertEqual(len([r for r in self.backend.requests if isinstance(r, t.CallToolRequest)]), 1)
 
