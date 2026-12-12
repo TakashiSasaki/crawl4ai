@@ -1,0 +1,16 @@
+services:
+  crawl4ai:
+    image: unclecode/crawl4ai:0.9.6@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68
+    container_name: crawl4ai
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11235:11235"
+    shm_size: "1g"
+    group_add:
+      - "1001"
+    environment:
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:?Set CRAWL4AI_API_TOKEN in .env}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+    volumes:
+      # Current official images run as appuser (uid 999), not root.
+      - /home/ubuntu/.crawl4ai_cache:/home/appuser/.crawl4ai

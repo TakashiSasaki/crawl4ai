@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="crawl4ai-mcp-title crawl4ai-mcp-desc">
+<!-- Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (https://x.com/TakashiSasaki) -->
+<title id="crawl4ai-mcp-title">Crawl4AI MCP</title>
+<desc id="crawl4ai-mcp-desc">ウェブを巡り、情報を集めるクローラー。</desc>
+<defs>
+  <linearGradient id="crawl4ai-mcp-bg" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#843E42"/><stop offset="1" stop-color="#4A2537"/>
+  </linearGradient>
+  <radialGradient id="crawl4ai-mcp-light" cx=".2" cy="0" r="1">
+    <stop stop-color="#FFAA91" stop-opacity=".14"/><stop offset="1" stop-color="#FFAA91" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<rect width="256" height="256" rx="0" fill="url(#crawl4ai-mcp-bg)"/>
+<rect width="256" height="256" rx="0" fill="url(#crawl4ai-mcp-light)"/>
+<g transform="translate(128 128) scale(.92) translate(-128 -128)"><g fill="none" stroke="#FFAA91" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"><path d="M106 112L82 99L67 74"/><path d="M104 129L70 122L54 109"/><path d="M104 149L73 155L57 174"/><path d="M111 168L91 185L87 199"/><path d="M150 112L174 99L189 74"/><path d="M152 129L186 122L202 109"/><path d="M152 149L183 155L199 174"/><path d="M145 168L165 185L169 199"/></g><circle cx="128" cy="89" r="19" fill="#FFAA91"/><ellipse cx="128" cy="142" rx="29" ry="40" fill="#F6FAFF"/><path d="M128 122V154" fill="none" stroke="#C35C5B" stroke-width="9" stroke-linecap="round"/></g>
+</svg>

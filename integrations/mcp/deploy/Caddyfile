@@ -1,0 +1,71 @@
+# Same client policy as the existing SearXNG / X-Scraper MCP endpoints.
+import /data/crawl4ai-mcp/main/deploy/icons.caddy
+crawl4ai.moukaeritai.work {
+	import crawl4ai_mcp_icons /data/crawl4ai-mcp/main/web
+	log {
+		output file /home/ubuntu/caddy/logs/crawl4ai-access.log {
+			roll_size 10MiB
+			roll_keep 5
+			roll_keep_for 720h
+		}
+		format json
+	}
+	# Artifact tokens are bearer secrets. Omit access logs for this route;
+	# move the token to the standard redacted Authorization header and remove
+	# it from the upstream URI. The global redaction import also masks the
+	# original request URI retained in Caddy error records.
+	log_skip /artifacts/*
+	handle /artifacts/* {
+		route {
+			request_header Authorization "Bearer {query.token}"
+			uri query -token
+			reverse_proxy 127.0.0.1:8784 {
+				header_up Host {upstream_hostport}
+			}
+		}
+	}
+
+	handle / {
+		root * /data/crawl4ai-mcp/main/web
+		header Cache-Control "no-store"
+		rewrite * /index.html
+		file_server
+	}
+
+	handle /.well-known/oauth-protected-resource* {
+		respond "Not Found" 404
+	}
+
+	@google_mcp {
+		path /mcp /healthz
+		header User-Agent Google*
+		client_ip 66.249.64.0/19 66.102.0.0/20 64.233.160.0/19 72.14.192.0/18 209.85.128.0/17 108.177.0.0/17 172.217.0.0/16 142.250.0.0/15 192.178.0.0/15 74.125.0.0/16 173.194.0.0/16 216.239.32.0/19 216.58.192.0/19
+	}
+	handle @google_mcp {
+		reverse_proxy 127.0.0.1:8784 {
+			flush_interval -1
+			header_up Host {upstream_hostport}
+		}
+	}
+
+	@trusted_mcp {
+		path /mcp /healthz
+		client_ip 127.0.0.1 ::1 168.138.38.99 133.71.0.0/16
+	}
+	handle @trusted_mcp {
+		reverse_proxy 127.0.0.1:8784 {
+			flush_interval -1
+			header_up Host {upstream_hostport}
+		}
+	}
+
+	handle /mcp* {
+		abort
+	}
+	handle /healthz* {
+		abort
+	}
+	handle {
+		respond "Not Found" 404
+	}
+}

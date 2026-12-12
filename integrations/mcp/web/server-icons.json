@@ -1,0 +1,16 @@
+[
+  {
+    "src": "https://crawl4ai.moukaeritai.work/icons/icon-512.png?v=7eed7822a64e",
+    "mimeType": "image/png",
+    "sizes": [
+      "512x512"
+    ]
+  },
+  {
+    "src": "https://crawl4ai.moukaeritai.work/favicon.svg?v=7eed7822a64e",
+    "mimeType": "image/svg+xml",
+    "sizes": [
+      "any"
+    ]
+  }
+]
