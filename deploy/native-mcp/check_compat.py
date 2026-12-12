@@ -115,7 +115,7 @@ def copied_samples(db: Path, fixture_url: str | None) -> dict:
                     continue
                 bodies["markdown"] = value["raw_markdown"]
             elif historical and (
-                "cleaned_html" not in bodies or bodies["html"] == bodies["cleaned_html"]
+                len({row[key] for key in page}) != 3
                 or not markdown.endswith("\n") or DIGEST.fullmatch(markdown.strip())
                 or not re.search(r"<body[\s>]", bodies["html"], re.I)
                 or not re.search(r"</html>\s*\Z", bodies["html"], re.I)

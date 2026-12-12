@@ -75,13 +75,13 @@ def _historical_bodies(paths: dict, refs: dict, loaded: dict) -> dict:
     markdown = bodies["markdown"]
     envelope = _markdown_envelope(markdown)
     if envelope is None:
-        # The old StringCompatibleMarkdown writer stored newline-terminated
-        # text, including blank pages. Require a complete document and a
-        # separate cleaned fragment in addition to all three verified chains.
+        # The affected plain-text records have newline-terminated Markdown,
+        # including blank pages. Require three independent verified chains
+        # and a complete HTML document for this less distinctive format.
         html = bodies["html"]
         if (
             "cleaned_html" not in bodies
-            or loaded["html"] == loaded["cleaned_html"]
+            or len({loaded[field] for field in fields}) != 3
             or not re.match(r"\s*(?:<!doctype[^>]+>\s*)?<html[\s>]", html, re.I)
             or not re.search(r"<body[\s>]", html, re.I)
             or not re.search(r"</html>\s*\Z", html, re.I)

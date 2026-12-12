@@ -159,6 +159,7 @@ class CacheMigrationTests(IsolatedAsyncioTestCase):
             (self.html, self.cleaned, "unrelated"),
             (self.html, "", "# Page\n"),
             (self.html, self.html, "# Page\n"),
+            (self.html, "<p>shared</p>\n", "<p>shared</p>\n"),
             ("<html>page</html>", self.cleaned, "# Page\n"),
             (self.cleaned, self.cleaned, "# Page\n"),
         ):
