@@ -1,178 +1,82 @@
-# Common agent facade and direct HTTP on this host
+# Common MCP service and direct HTTP
 
-ChatGPT keeps its existing Secure MCP Tunnel. Other agents use direct HTTP.
-Both now use one agent facade: do not revert one path to the native unbounded
-MCP catalog while repairing a connection.
+Caddy proxies authorized requests to the loopback Streamable HTTP service.
+The existing ChatGPT tunnel uses the stdio relay to reach the same service.
+Keep one bounded catalog and one content store for both paths. For release
+and state locations see [this-host.md](this-host.md).
 
-## Owners and retained data
+## Transport and policy
 
-- Public MCP: `https://crawl4ai.moukaeritai.work/mcp` (Streamable HTTP, JSON).
-- Source: `/data/crawl4ai-mcp/main`, shared bare storage `.bare` in its parent.
-  Private GitHub: `https://github.com/TakashiSasaki/crawl4ai-mcp`; remote `github`,
-  fetch scope `main` only. Follow `/data/AGENTS.md` for worktrees.
-- User service `crawl4ai-mcp-http.service` binds `127.0.0.1:8784`.
-  Python is `.venv/bin/python` in that source worktree.
-- Existing tunnel's stdio command still uses
-  `/home/ubuntu/crawl4ai-service/sse_stdio_bridge.py`. Its contents are installed
-  from the tracked `stdio_http_bridge.py`, now relaying to the local HTTP facade.
-  Preserve the profile, ID, runtime credential reference and one owning poller.
-  The relay uses four worker threads and locked stdout writes. Preserve concurrent
-  request handling and JSON-RPC IDs; a blocking stdin-to-HTTP loop serializes
-  parallel agent calls and can create client timeouts.
-- Native upstream: authenticated `127.0.0.1:11235/mcp/sse`, Crawl4AI v0.9.6 in the current pinned deployment. The facade reads the full Bearer value from
-  `/home/ubuntu/crawl4ai-service/.mcp-authorization` (0600). Keep it private.
-- Upstream cache: `/home/ubuntu/.crawl4ai_cache`, owned by the actual container
-  worker UID. Do not open its SQLite from the host's different UID.
-- Facade snapshots/artifacts: `/home/ubuntu/.local/share/crawl4ai-mcp`, owned by
-  ubuntu. Preserve `content.sqlite3`, `artifacts/` and `.download-key` together.
-  No automatic expiry/eviction. Stored/last-seen timestamps describe snapshot
-  capture, not proof of a new origin fetch.
-- Build identity: `0.9.6+local.<short-sha>[.dirty]` from `upstream-version.txt`
-  and Git. Compare startup and MCP initialize with the adapter version in
-  `/healthz`. The same response shows the backend version observed at `/health`
-  and whether it agrees with the expected version.
+- The packaged `crawl4ai-mcp` command runs the SDK in process. Keep its
+  dedicated process, URL validation, pinning proxy, verified TLS and PDF
+  checks. Native mode rejects user JavaScript, hooks and unsafe configuration.
+  `execute_js` is hidden by default and refused on direct calls.
+- The HTTP facade returns JSON to MCP POSTs. HEAD on the MCP route can
+  return 200 while GET returns 405. Neither proves a tool ran. The stdio
+  relay uses four workers and locked output to preserve concurrent requests
+  and JSON-RPC IDs. `CRAWL4AI_HTTP_BRIDGE_URL` selects its loopback target.
+- The default backend limits are four concurrent operations, a 30-second
+  queue wait and a 120-second call deadline. Check `reason` and retry hints
+  for transient failures. Avoid automatically replaying tool calls.
+- Only SSE mode opens an authenticated loopback session per upstream
+  operation. It uses `CRAWL4AI_UPSTREAM_SSE_URL` and the private
+  `CRAWL4AI_AUTH_FILE`. The packaged native command ignores these settings.
+  Native resource and template lists are empty. SSE can forward resource
+  operations to the old backend.
 
-The installed skill and `skills/crawl4ai-service/` in this repository must match.
-Never stage the entire unrelated `~/.codex` checkout to publish skill changes.
+## Tool checks
 
-## Agent-facing behavior
+Use the fork's `integrations/mcp/README.md` for examples. Compare current
+`tools/list` results across HTTP and stdio before diagnosing cached client
+definitions. Expect nine read-only, non-destructive tools by default. Internal
+cache, document and artifact writes are expected. Only `read_document` and
+`ask` advertise `openWorldHint=false`. Client approval remains a client decision.
 
-Read the owning README for complete schemas/examples. Relevant invariants:
+- `md`, `html` and `ask` return stored views. The default chunk is 10,000
+  Unicode characters and the maximum is 20,000. Follow `next_offset` with
+  `read_document` using the same `document_id`. Reassemble stored JSON before
+  parsing. Outline mode exposes H1–H3 and section IDs. Snapshots have
+  `expires_at=null`. A missing ID yields `document_not_found`. Reissue the
+  original request if recovery is necessary.
+- `md` accepts `filter_type`, `query` and `cache_revision`. Legacy `f/q/c`
+  aliases work unless they conflict. The revision is a string. With the
+  default `"0"`, raw, fit and BM25 use the crawl result for HTTP status.
+  Check `http_status_verified` before drawing a conclusion. Native mode
+  rejects `llm`. `ask` searches bundled documentation and code locally.
+- BM25 uses raw Markdown paragraphs with `score_ratio`, `max_results` and
+  `context_paragraphs`. Tracking cleanup is opt-in and precedes filtering
+  and pagination. Check `original_document_id` and `cleanup` when enabled.
+- `extract_by_selector` supports CSS, paired `attributes` and Markdown blocks.
+  For Markdown output omit attribute options and `include_html=true`.
+  `extract_json` uses `x-selector` and `x-attribute` inside JSON Schema.
+  Put the repeated selector on the array and fields inside `items`.
+  External and dynamic references are refused.
+- `md` and both extractors support CSS `wait_for_selector`, `wait_timeout_ms`
+  (1–30,000, default 10,000, requires a selector) and `delay_seconds` (0–10).
+  An active wait uses write-only caching and reports `cache_read=false`.
+  Delayed inline HTML also requires a selector. Distinguish `wait_timeout`
+  from a successful empty match.
+- Check `isError`, `error.code`, `reason` and `parameter_path` where available.
+  For `crawl`, inspect `partial_failure` and every row. A mixed batch can
+  contain useful successes alongside failures.
+- `pdf` and `screenshot` return metadata and a signed URL. Base64 requires
+  explicit opt-in. Check size and SHA-256, PDF page count or PNG dimensions,
+  and rejection of missing or invalid tokens. A download URL alone grants
+  access to its object. Keep it private.
 
-- `md` defaults to 10,000 Unicode characters; `chunk_size` is capped at 20,000.
-  `read_document(document_id, offset, chunk_size)` reads the same stored text
-  without another backend call. Reconstruct all chunks before parsing stored
-  JSON. `mode=outline` exposes H1-H3/section IDs; `section_id` reads that section.
-  Saved document responses have `expires_at=null`; there is no automatic TTL or
-  eviction. Missing IDs return `document_not_found` and ask the client to repeat
-  its original request. An ID alone cannot recover a deleted record's URL.
-- Public names are `filter_type`, `query`, `cache_revision`; old `f/q/c` still
-  work internally. `cache_revision` is the upstream revision string, not a
-  boolean cache-bypass switch. Conflicting aliases fail explicitly.
-- BM25 uses raw Markdown, paragraph matches and configurable neighbor context.
-  `score_ratio`, `max_results`, `context_paragraphs` tune it; snapshot pagination
-  follows filtering. Japanese uses character bigrams as well as Latin tokens.
-- `md(strip_tracking_urls=true)` cleans recognized tracking parameters and ad
-  redirects before BM25 and pagination. It preserves readable labels, product
-  identifiers, meaningful query parameters and known signed URLs; unknown long
-  URLs are retained. Cleanup is opt-in and can reformat Markdown. Original text
-  is saved under original_document_id; cleanup reports input/output chars and
-  changed/unlinked URL counts. Never overwrite old snapshots or expire them.
-  The initial saved Amazon sample shrank from 57913 to 16435 characters; this
-  is a dated local measurement, not a bot-block-bypass guarantee.
-  extract_by_selector(output_format="markdown") keeps headings, links and
-  tables per matched block; it accepts the same optional tracking cleanup.
-  Reject combinations with attribute/attributes/include_html=true. Preserve
-  legacy text and attribute modes. verify.py --check-stdio --research qualifies
-  these paths through the actual backend; unit tests cover code, reference links,
-  tables, signed URLs and original snapshot recovery.
-- `pdf`/`screenshot` return artifact metadata and a protected download URL.
-  Raw data appears only with `include_base64=true`. PDF has page_count.
-- Artifact URLs are bearer capabilities with stable HMAC tokens. They work
-  outside the MCP IP list but require the per-object token. Caddy must redact
-  tokens from both access and error logs. Do not copy tokens into evidence.
-- `extract_by_selector` uses CSS; `extract_json` uses JSON Schema with
-  `x-selector` and `x-attribute` annotations. A plain JSON Schema cannot infer
-  selectors. Extraction fetches through the existing backend `crawl`, not a
-  new unrestricted HTTP client; external/dynamic schema references are rejected.
-  `attributes=["text","href"]` returns dictionaries in one fetch; missing
-  attributes are null and href/src resolve against the final URL and HTML base.
-  Do not combine it with `attribute` or `include_html=true`. Legacy attribute
-  values remain unchanged. In JSON extraction, put the repeated-row selector
-  on the array and field selectors inside items; missing optional fields are
-  omitted. The tool description contains a tested table example.
-- `md` and both extractors accept `wait_for_selector`, `wait_timeout_ms`
-  (1..30000, default 10000, requires a selector) and `delay_seconds` (0..10).
-  Only CSS waits are accepted; the backend always receives an explicit css:
-  prefix. Active waiting forces WRITE_ONLY cache mode and records cache_read=false,
-  preserving snapshots without expiry. md ignores cache_revision for this fresh
-  path; raw/fit generation matches v0.9.5, with BM25 applied afterward. llm with
-  waiting is rejected before fetching. Zero delay alone retains the native path.
-  raw: HTML also needs a selector with delay, since v0.9.5 otherwise skips browser
-  rendering and ignores delay. Never silently ignore an unsupported wait.
-  CSS deadline failures are `wait_timeout`, distinct from a successful empty
-  extraction and from navigation errors.
-- Invalid arguments expose bounded key names, allowed/missing keys, constraint
-  and parameter_path without copying input values. Do not forward jsonschema's
-  raw exception message; it can contain the caller's values. Nested anyOf errors
-  should identify the useful failing branch.
-- `execute_js` is hidden and direct calls fail while the backend flag is off.
-  Keep `CRAWL4AI_DISABLED_TOOLS` aligned with actual backend configuration.
-  Deprecated output_path and hooks.code are removed from public schemas.
-- The nine retrieval tools explicitly publish `readOnlyHint=true` and
-  `destructiveHint=false`, with descriptions disclosing internal cache,
-  snapshot/artifact writes. `ask` and `read_document` have `openWorldHint=false`;
-  page retrieval tools have `openWorldHint=true`. An enabled `execute_js` is
-  explicitly not read-only; unknown upstream tool annotations remain intact.
-  This deployment rejects caller-supplied crawl JavaScript and disables backend
-  hooks. Reassess the crawl classification before enabling actions or hooks.
-  Check the actual HTTP and stdio catalogs, then refresh client tool definitions;
-  annotations do not override a client's approval settings.
-- Upstream may put HTTP errors in ordinary text with isError=false. The facade
-  normalizes these and success:false into actual MCP errors. Never count HTTP
-  200 alone as successful tool execution. `ask` is bundled docs/code retrieval,
-  not an LLM call. Do not provision model credentials to make it work.
-- Each upstream operation has its own SSE session, bounded timeout/concurrency,
-  and no automatic tool-call replay. Unrelated resources and rich results retain
-  their native MCP representation. Drop only the inbound id/jsonrpc envelope
-  before the SDK assigns its own upstream ID; preserve request/result metadata.
+## Proxy and acceptance
 
-## Public proxy and logging
+Keep the existing Caddy access rules. Do not expose the backend or private
+directories. The tracked examples under `integrations/mcp/deploy/` refer to
+the historical layout. Verify the deployed imports and static paths. Preserve
+artifact access-log suppression and the global query filter from
+`caddy-log-redaction.caddy` for original URIs in error logs. Preserve the
+artifact route order so the token moves to the redacted Authorization header
+before removal from the upstream query.
 
-Caddy's root config imports the tracked site's `deploy/Caddyfile` and imports
-`deploy/caddy-log-redaction.caddy` inside its global options. Access-log skipping
-alone does not protect URL tokens: Caddy retains original URIs in error events.
-The global query filter masks `token` there. The artifact route uses an explicit
-`route` so Authorization is set before removing token from the upstream URI.
-Its standard Authorization header is redacted by Caddy. Retain both protections.
-
-MCP still allows Google official IPs plus Google* UA, and existing trusted
-host/loopback/research networks. Root is public; artifact downloads require their
-token. REST/admin/native SSE are not exposed. Preserve Fail2Ban all-port bans
-and existing ISP exemptions. No empty GET SSE subscription is opened: GET is
-405 and HEAD is a lightweight 200 (within the existing MCP network policy).
-
-Operation logs record only operation ID, tool, outcome, error code, classified
-reason, elapsed time and response size. Do not add arguments, content, authorization or download URLs.
-Client disconnection from the former empty SSE subscriptions produced Caddy
-broken-pipe noise; do not mistake that for backend tool execution failure.
-
-## Qualify and deploy
-
-```sh
-cd /data/crawl4ai-mcp/main
-.venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python -m pip check
-.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --artifacts --extraction
-.venv/bin/python verify.py --url https://crawl4ai.moukaeritai.work/mcp --check-stdio --followup
-```
-
-Fixture tests include 180k+ Japanese/emoji reconstruction, saved section reads,
-artifact bytes/auth/persistence, schema/extraction correctness, metadata/error
-parity, and a separate Caddy instance testing token redaction during a proxy
-failure. Live verify performs a few real crawls and PDF generation; it prints
-metadata only. Keep raw evidence under ignored private `verification/`.
-The followup option uses self-contained delayed raw HTML with a CSS wait to
-exercise the actual browser without publishing fixtures or weakening egress.
-It verifies paired fields, both extractors, raw/fit/BM25, explicit delay, timeout
-classification, argument repair and missing-document recovery.
-
-Prepare/validate Caddy imports and the HTTP service first. Install the tracked
-stdio bridge to the existing path only after the facade passes acceptance. Check
-dispatcher active=0 before restarting only `tunnel-client@crawl4ai.service`.
-Do not start a second poller. Verify polling/ready and actual local bridge calls.
-Refresh tools in ChatGPT/Gemini after schema changes. Local bridge and HTTPS
-checks are not independent evidence of a new ChatGPT UI call.
-When a connected Crawl4ai plugin is available, discover its actual tool schema
-and use a bounded call to qualify that path as described in
-[log-analysis.md](log-analysis.md). Tool metadata can remain cached after the
-server has changed; refresh the client before concluding that discovery failed.
-
-Skill/documentation-only updates do not require redeploying the service. Record
-the last loaded application revision separately from a newer documentation HEAD;
-do not claim that a docs-only SHA is the running build or restart supervisors
-solely to update that label. Recheck the build identity when code is deployed.
-
-Rollback restores the previous stdio bridge/HTTP code under the same supervisors,
-while retaining data and signing keys. Preserve token redaction whenever artifact
-URLs remain usable. Do not delete cache or start a replacement tunnel to recover.
+Use the fork's `deploy/native-mcp/README.md` for the isolated test and live
+`integrations/mcp/verify.py` flags. Check direct Caddy access and the local
+relay, then obtain fresh connected-client evidence independently. Refresh
+client tool definitions after schema changes. See [log-analysis.md](log-analysis.md)
+for attribution and reporting. Documentation updates alone do not require a
+service restart.

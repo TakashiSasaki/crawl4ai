@@ -1,5 +1,19 @@
 <h1><a href="https://trendshift.io/repositories/11716" target="_blank"><img align="right" src="https://trendshift.io/api/badge/repositories/11716" alt="unclecode%2Fcrawl4ai | Trendshift" width="130"/></a>Crawl4AI</h1>
 
+**Native MCP for self-hosted agents.** The `codex/local-enhancements` branch of
+[TakashiSasaki/crawl4ai](https://github.com/TakashiSasaki/crawl4ai/tree/codex/local-enhancements)
+builds on [upstream v0.9.6](https://github.com/unclecode/crawl4ai/releases/tag/v0.9.6)
+(`7fc14a5a715636cebb0cb1620be55b292f3db910`). Its `crawl4ai-mcp` command runs
+the Python SDK in process. Agents can page through saved Markdown, extract
+structured data and download PDFs and screenshots with signed URLs.
+
+See the [MCP integration](integrations/mcp/README.md) for the fork's `mcp` extra,
+tool examples and bridge history. The [operator guide](deploy/native-mcp/README.md)
+covers immutable releases, persistent data, acceptance tests and SSE rollback.
+The Cloud, PyPI and Docker instructions below describe upstream offerings.
+
+## Crawl4AI Cloud
+
 **Crawl4AI Cloud is a hosted web scraping, extraction, and search API for AI agents and data pipelines.** Turn pages into clean Markdown for RAG, extract structured JSON, or search the live web with one API key. Crawl4AI runs the browsers and manages the proxies.
 
 **[Get a free API key](https://crawl4ai.com/?ref=readme)** · 1,000 free credits every month. No credit card required.
