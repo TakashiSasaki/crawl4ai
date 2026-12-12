@@ -26,11 +26,13 @@ class CaddyArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); access=root/'access.log'; config=root/'Caddyfile'
             reserve=socket.socket();reserve.bind(('127.0.0.1',0));port=reserve.getsockname()[1];reserve.close()
-            source=(Path(__file__).resolve().parents[1]/'deploy/Caddyfile').read_text()
+            mcp_root=Path(__file__).resolve().parents[1]
+            source=(mcp_root/'deploy/Caddyfile').read_text()
             source=source.replace('crawl4ai.moukaeritai.work {',f'http://127.0.0.1:{port} {{')
             source=source.replace('127.0.0.1:8784',f'127.0.0.1:{server.server_port}')
             source=source.replace('/home/ubuntu/caddy/logs/crawl4ai-access.log',str(access))
-            redaction=Path(__file__).resolve().parents[1]/'deploy/caddy-log-redaction.caddy'
+            source=source.replace('/data/crawl4ai/codex/local-enhancements/integrations/mcp',str(mcp_root))
+            redaction=mcp_root/'deploy/caddy-log-redaction.caddy'
             config.write_text('{\n admin off\n auto_https off\n import '+str(redaction)+'\n}\n'+source)
             env={**os.environ,'XDG_DATA_HOME':str(root/'data'),'XDG_CONFIG_HOME':str(root/'config')}
             process=subprocess.Popen(['/home/ubuntu/.local/bin/caddy','run','--config',str(config),'--adapter','caddyfile'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=env)

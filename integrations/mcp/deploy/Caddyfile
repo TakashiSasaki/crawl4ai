@@ -1,7 +1,7 @@
 # Same client policy as the existing SearXNG / X-Scraper MCP endpoints.
-import /data/crawl4ai-mcp/main/deploy/icons.caddy
+import /data/crawl4ai/codex/local-enhancements/integrations/mcp/deploy/icons.caddy
 crawl4ai.moukaeritai.work {
-	import crawl4ai_mcp_icons /data/crawl4ai-mcp/main/web
+	import crawl4ai_mcp_icons /data/crawl4ai/codex/local-enhancements/integrations/mcp/web
 	log {
 		output file /home/ubuntu/caddy/logs/crawl4ai-access.log {
 			roll_size 10MiB
@@ -26,7 +26,7 @@ crawl4ai.moukaeritai.work {
 	}
 
 	handle / {
-		root * /data/crawl4ai-mcp/main/web
+		root * /data/crawl4ai/codex/local-enhancements/integrations/mcp/web
 		header Cache-Control "no-store"
 		rewrite * /index.html
 		file_server
