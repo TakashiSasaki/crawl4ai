@@ -11,24 +11,42 @@ import json
 import unittest
 import os
 import tempfile
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from mcp import types as t
 from mcp.shared.exceptions import McpError
+from requests import Response, Session
 
 from crawl4ai.agent_mcp import native
+from crawl4ai.agent_mcp.pdf_egress import PinnedPDF
 from crawl4ai.agent_mcp.agent_tools import AgentService
 from crawl4ai.agent_mcp.content_store import ContentStore
 from crawl4ai.agent_mcp.tool_errors import UpstreamUnavailable
-from crawl4ai import CacheMode, CrawlResult
+from crawl4ai import CacheMode, CrawlResult, egress_broker
 from crawl4ai.models import CrawlResultContainer
+from crawl4ai.processors.pdf.processor import NaivePDFProcessorStrategy
 
 
 def request(name, **args):
     return t.CallToolRequest(method="tools/call", params=t.CallToolRequestParams(
         name=name, arguments=args))
+
+
+def pdf_config(**params):
+    return {"cache_mode": "bypass", "scraping_strategy": {
+        "type": "PDFContentScrapingStrategy", "params": params}}
+
+
+def pdf_response(content):
+    response = Response()
+    response.status_code = 200
+    response._content = content
+    response._content_consumed = True
+    return response
 
 
 class NativeTests(unittest.IsolatedAsyncioTestCase):
@@ -237,20 +255,159 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pdf_crawl_metadata_and_pairing(self):
         from crawl4ai.processors.pdf import PDFCrawlerStrategy
-        pdf_config = {"scraping_strategy": {"type": "PDFContentScrapingStrategy", "params": {}}}
         url = "https://fixture.invalid/article.pdf"
-        with patch.object(native, "AsyncWebCrawler", return_value=AsyncMock()) as factory:
-            result = await self.call("crawl", urls=[url], crawler_configs=[pdf_config, {}])
+        with patch.object(native, "_PDFWebCrawler", return_value=AsyncMock()) as factory:
+            result = await self.call("crawl", urls=[url], crawler_configs=[pdf_config(), {}])
             self.assertEqual(result["error"], 400)
             factory.assert_not_called()
             factory.return_value.arun.return_value = CrawlResultContainer(CrawlResult(
                 url=url, html="", success=True, pdf=b"%PDF-\xff",
                 metadata={"date": datetime(2026, 1, 1)}))
-            result = await self.call("crawl", urls=[url], crawler_config=pdf_config)
+            result = await self.call("crawl", urls=[url], crawler_config=pdf_config())
             self.assertIsInstance(factory.call_args.kwargs["crawler_strategy"], PDFCrawlerStrategy)
             row = result["results"][0]
             self.assertEqual(row["metadata"]["date"], "2026-01-01T00:00:00")
             self.assertEqual(base64.b64decode(row["pdf"]), b"%PDF-\xff")
+
+    async def test_pdf_download_and_parser_leave_loop_free(self):
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        writer.add_blank_page(width=60, height=60)
+        buf = BytesIO()
+        writer.write(buf)
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), threading.Event()
+        threads = []
+        parse = NaivePDFProcessorStrategy.process_batch
+
+        def download(*args, **kwargs):
+            threads.append(threading.get_ident())
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(3):
+                raise RuntimeError("Loop stalled")
+            return pdf_response(buf.getvalue())
+
+        def process(*args, **kwargs):
+            threads.append(threading.get_ident())
+            return parse(*args, **kwargs)
+
+        with patch.object(egress_broker, "resolve_and_pin"), \
+                patch.object(PinnedPDF, "_peer_ip", return_value="93.184.216.34"), \
+                patch.object(Session, "get", side_effect=download) as get, \
+                patch.object(NaivePDFProcessorStrategy, "process_batch", process):
+            task = asyncio.create_task(self.call("crawl", urls=["https://fixture.invalid/doc.pdf"],
+                                                 crawler_config=pdf_config(max_pdf_seconds=2)))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                self.assertFalse(task.done())
+                self.assertNotEqual(threads[0], threading.get_ident())
+            finally:
+                release.set()
+            row = (await task)["results"][0]
+            self.assertTrue(row["success"], row.get("error_message"))
+            self.assertEqual(row["metadata"]["pages"], 1)
+            self.assertIn("pdf-page", row["cleaned_html"])
+            self.assertEqual(threads, [threads[0]] * 2)
+            get.assert_called_once()
+            self.assertLessEqual(get.call_args.kwargs["timeout"].total, 2)
+
+    async def test_pdf_batch_uses_remaining_call_budget_and_cleans_up(self):
+        self.settings.call_timeout = 0.5
+        paths = []
+
+        async def validate(url):
+            await asyncio.sleep(0.05)
+
+        def stalled_parse(processor, path, check):
+            paths.append(path)
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                check()
+                time.sleep(0.005)
+            raise RuntimeError("PDF budget was ignored")
+
+        self.policy.validate_url.side_effect = validate
+        with patch.object(egress_broker, "resolve_and_pin"), \
+                patch.object(PinnedPDF, "_peer_ip", return_value="93.184.216.34"), \
+                patch.object(Session, "get", return_value=pdf_response(b"%PDF")) as get, \
+                patch.object(NaivePDFProcessorStrategy, "process_batch", stalled_parse):
+            started = time.monotonic()
+            with self.assertRaises(UpstreamUnavailable) as caught:
+                await self.call("crawl", urls=["https://fixture.invalid/doc.pdf"],
+                                crawler_configs=[pdf_config()])
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(caught.exception.details["reason"], "backend_timeout")
+        get.assert_called_once()
+        budget = get.call_args.kwargs["timeout"]
+        self.assertLess(budget.connect_timeout, 0.46)
+        self.assertLess(budget.read_timeout, 0.46)
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].exists())
+        await self.test_catalog()
+
+    async def test_pdf_target_timeout_is_a_redacted_failure_row(self):
+        with patch.object(PinnedPDF, "scrap", side_effect=TimeoutError(
+                "Timeout /home/PRIVATE/file.pdf?token=SECRET")):
+            result = await self.call("crawl", urls=["https://fixture.invalid/doc.pdf"],
+                                     crawler_config=pdf_config())
+        row = result["results"][0]
+        self.assertFalse(row["success"])
+        self.assertEqual(row["error_message"], "Target timeout")
+        self.assertNotIn("SECRET", json.dumps(result))
+        self.assertNotIn("/home/", json.dumps(result))
+
+    async def test_pdf_cancel_and_cancelled_close_drain_worker_before_policy(self):
+        loop = asyncio.get_running_loop()
+        entered, draining, release = asyncio.Event(), asyncio.Event(), threading.Event()
+        wait_idle = self.backend._idle.wait
+
+        async def waiting():
+            draining.set()
+            await wait_idle()
+
+        def blocked(*args, **kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(3)
+            raise RuntimeError("PRIVATE")
+
+        self.settings.queue_timeout = 0.02
+        with patch.object(PinnedPDF, "scrap", side_effect=blocked) as scrap, \
+                patch.object(self.backend._idle, "wait", side_effect=waiting), \
+                patch.object(self.policy, "close", wraps=self.policy.close) as stop, \
+                patch.object(native.async_db_manager, "cleanup") as cleanup:
+            task = asyncio.create_task(self.call("crawl", crawler_config=pdf_config(),
+                urls=["https://one.invalid/a.pdf", "https://two.invalid/b.pdf"]))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+                with self.assertRaises(UpstreamUnavailable) as busy:
+                    await self.backend.request(t.ListToolsRequest(method="tools/list"), t.ListToolsResult)
+                self.assertEqual(busy.exception.details["reason"], "queue_timeout")
+                shutdown = asyncio.create_task(self.backend.close())
+                await asyncio.wait_for(draining.wait(), 2)
+                shutdown.cancel()
+                await asyncio.sleep(0)
+                shutdown.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                self.assertFalse(shutdown.done())
+                self.assertTrue(self.backend._pages.locked())
+                self.policy._require_active()
+                cleanup.assert_not_awaited()
+                stop.assert_not_awaited()
+            finally:
+                release.set()
+            for pending in (task, shutdown):
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(pending, 2)
+            scrap.assert_called_once()
+            cleanup.assert_awaited_once()
+            stop.assert_awaited_once()
+            self.assertIsNone(egress_broker.get_egress_proxy())
+            await self.backend.start()
+            await self.test_catalog()
 
     async def test_queue_timeout_no_replay_and_recovery(self):
         entered = asyncio.Event()

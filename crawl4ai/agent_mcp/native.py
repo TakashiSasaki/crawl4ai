@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from copy import copy
 from datetime import date
 from importlib.resources import files
 import json
 import re
 import time
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
 
@@ -27,6 +29,7 @@ from ..processors.pdf import PDFContentScrapingStrategy, PDFCrawlerStrategy
 from ..utils import preprocess_html_for_schema
 from . import native_ask
 from .native_policy import NativePolicy
+from .pdf_egress import PinnedPDF
 from .tool_errors import BackendToolFailure, UpstreamUnavailable
 
 
@@ -133,6 +136,44 @@ def _markdown_config(args):
     }
 
 
+async def _finish(cleanup):
+    """Defer even repeated Task.cancel() until the owned cleanup has finished."""
+    with anyio.CancelScope(shield=True):
+        task = asyncio.create_task(cleanup)
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        task.result()
+        if cancelled is not None:
+            raise cancelled
+
+
+class _PDFWebCrawler(AsyncWebCrawler):
+    """Bridge the SDK's synchronous scrap hook without moving the crawler off-loop."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        # Capture the request budget before the dispatcher creates asyncio tasks
+        # outside the parent's AnyIO cancel scope.
+        self._deadline = time.monotonic() + (anyio.current_effective_deadline() - anyio.current_time())
+
+    async def aprocess_html(self, url, html, extracted_content, config, **kwargs):
+        if not config.prefetch:
+            strategy = config.scraping_strategy
+            if not isinstance(strategy, PinnedPDF):
+                raise ValueError("Expected protected PDF extraction")
+            result = await strategy.ascrap(url, html, deadline=self._deadline)
+            # Several URLs can share a config. Feed this result only to this
+            # invocation of the SDK's normal Markdown and extraction pipeline.
+            config = copy(config)
+            config.scraping_strategy = SimpleNamespace(
+                logger=self.logger, scrap=lambda *args, **params: result)
+        return await super().aprocess_html(url, html, extracted_content, config, **kwargs)
+
+
 class NativeBackend:
     def __init__(self, settings):
         self.settings = settings
@@ -150,22 +191,23 @@ class NativeBackend:
                 try:
                     await self.policy.start()
                 except BaseException:
-                    with anyio.CancelScope(shield=True):
-                        await self.policy.close()
+                    await _finish(self.policy.close())
                     raise
                 self._started = True
 
     async def close(self):
-        with anyio.CancelScope(shield=True):
-            async with self._lifecycle:
-                if self._started:
-                    self._started = False
-                    # Keep the egress policy installed until every crawler has closed.
-                    await self._idle.wait()
-                    try:
-                        await async_db_manager.cleanup()
-                    finally:
-                        await self.policy.close()
+        await _finish(self._shutdown())
+
+    async def _shutdown(self):
+        async with self._lifecycle:
+            if self._started:
+                self._started = False
+                # Keep the egress policy installed until every crawler has closed.
+                await self._idle.wait()
+                try:
+                    await async_db_manager.cleanup()
+                finally:
+                    await self.policy.close()
 
     async def request(self, request: Any, result_type: type[Any]) -> Any:
         if not self._started:
@@ -179,7 +221,7 @@ class NativeBackend:
             if not self._started:
                 raise _unavailable("backend_transport_failure")
             self._idle.clear()
-            with anyio.fail_after(self.settings.call_timeout):
+            with anyio.fail_after(self.settings.call_timeout) as scope:
                 if isinstance(request, t.ListToolsRequest):
                     return _CATALOG.model_copy(deep=True)
                 if isinstance(request, t.ListResourcesRequest):
@@ -193,6 +235,8 @@ class NativeBackend:
                     result = await self._call(request.params.name, request.params.arguments or {})
                     # The deadline may have elapsed during shielded cleanup.
                     await anyio.lowlevel.checkpoint_if_cancelled()
+                    if anyio.current_time() >= scope.deadline:
+                        raise TimeoutError
                     return result
                 raise McpError(t.ErrorData(code=t.METHOD_NOT_FOUND, message="Method not found"))
         except (McpError, UpstreamUnavailable):
@@ -316,8 +360,9 @@ class NativeBackend:
         for cfg in config if isinstance(config, list) else [config]:
             cfg.verbose = False
             cfg.max_retries = 0
-        crawler = AsyncWebCrawler(config=browser, logger=AsyncLogger(verbose=False),
-                                  crawler_strategy=PDFCrawlerStrategy() if pdf else None)
+        crawler_type = _PDFWebCrawler if pdf else AsyncWebCrawler
+        crawler = crawler_type(config=browser, logger=AsyncLogger(verbose=False),
+                               crawler_strategy=PDFCrawlerStrategy() if pdf else None)
         try:
             await crawler.start()
             if len(urls) > 1 or isinstance(config, list):
@@ -332,13 +377,7 @@ class NativeBackend:
         finally:
             # Shield from both the facade's cancel scope and direct Task.cancel().
             # Keep the slot and egress policy until the browser is actually closed.
-            with anyio.CancelScope(shield=True):
-                closing = asyncio.create_task(crawler.close())
-                try:
-                    await asyncio.shield(closing)
-                except asyncio.CancelledError:
-                    await closing
-                    raise
+            await _finish(crawler.close())
 
 
 class _PageDispatcher(SemaphoreDispatcher):
