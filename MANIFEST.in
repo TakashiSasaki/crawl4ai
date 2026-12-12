@@ -1,2 +1,5 @@
 include requirements.txt
 recursive-include crawl4ai/js_snippet *.js
+recursive-include crawl4ai/agent_mcp *.json
+recursive-include crawl4ai/agent_mcp/data *.md
+recursive-include crawl4ai/agent_mcp/web *.html *.ico *.svg *.png *.txt

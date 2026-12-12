@@ -1,65 +1,29 @@
-from setuptools import setup, find_packages
-import os
+"""Build the SDK and optional facade without importing either or touching user data."""
 from pathlib import Path
-import shutil
+from runpy import run_path
 
-# Note: Most configuration is now in pyproject.toml
-# This setup.py is kept for backwards compatibility
+from setuptools import setup
+from setuptools.command.build_py import build_py
 
-# Create the .crawl4ai folder in the user's home directory if it doesn't exist
-# If the folder already exists, remove the cache folder
-base_dir = os.getenv("CRAWL4_AI_BASE_DIRECTORY")
-crawl4ai_folder = Path(base_dir) if base_dir else Path.home()
-crawl4ai_folder = crawl4ai_folder / ".crawl4ai"
-cache_folder = crawl4ai_folder / "cache"
-content_folders = [
-    "html_content",
-    "cleaned_html",
-    "markdown_content",
-    "extracted_content",
-    "screenshots",
-]
+identity = run_path("crawl4ai/__version__.py")
+if identity["__version__"].endswith(".unversioned"):
+    raise ValueError("Set CRAWL4AI_BUILD_REVISION to the full commit SHA when building a Git archive")
 
-# Clean up old cache if exists
-if cache_folder.exists():
-    shutil.rmtree(cache_folder)
 
-# Create new folder structure
-crawl4ai_folder.mkdir(exist_ok=True)
-cache_folder.mkdir(exist_ok=True)
-for folder in content_folders:
-    (crawl4ai_folder / folder).mkdir(exist_ok=True)
+class BuildPy(build_py):
+    def run(self):
+        super().run()
+        if self.editable_mode:
+            return
+        # Freeze the same identity as METADATA in build output only. An installed
+        # wheel must never consult a surrounding checkout or build environment.
+        target = Path(self.build_lib) / "crawl4ai" / "__version__.py"
+        target.write_text(
+            f"UPSTREAM_VERSION = {identity['UPSTREAM_VERSION']!r}\n"
+            f"__version__ = {self.distribution.get_version()!r}\n"
+            "__nightly_version__ = None\n",
+            encoding="utf-8",
+        )
 
-version = "0.0.0"  # This will be overridden by pyproject.toml's dynamic version
-try:
-    with open("crawl4ai/__version__.py") as f:
-        for line in f:
-            if line.startswith("__version__"):
-                version = line.split("=")[1].strip().strip('"')
-                break
-except Exception:
-    pass  # Let pyproject.toml handle version
 
-setup(
-    name="Crawl4AI",
-    version=version,
-    description="🚀🤖 Crawl4AI: Open-source LLM Friendly Web Crawler & scraper",
-    long_description=open("README.md", encoding="utf-8").read(),
-    long_description_content_type="text/markdown",
-    url="https://github.com/unclecode/crawl4ai",
-    author="Unclecode",
-    author_email="unclecode@kidocode.com",
-    license="Apache-2.0",
-    packages=find_packages(),
-    package_data={"crawl4ai": ["js_snippet/*.js"]},
-    classifiers=[
-        "Development Status :: 3 - Alpha",
-        "Intended Audience :: Developers",
-        "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.10",
-        "Programming Language :: Python :: 3.11",
-        "Programming Language :: Python :: 3.12",
-        "Programming Language :: Python :: 3.13",
-    ],
-    python_requires=">=3.10",
-)
+setup(version=identity["__version__"], cmdclass={"build_py": BuildPy})

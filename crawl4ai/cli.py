@@ -33,6 +33,7 @@ from crawl4ai import (
     DFSDeepCrawlStrategy,
     BestFirstCrawlingStrategy,
 )
+from crawl4ai.__version__ import __version__
 from crawl4ai.browser_profiler import ShrinkLevel, _format_size
 from crawl4ai.config import USER_SETTINGS
 from crawl4ai.cloud import cloud_cmd
@@ -627,6 +628,7 @@ async def manage_profiles():
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option(version=__version__, prog_name="crwl")
 def cli():
     """Crawl4AI CLI - Web content extraction and browser profile management tool"""
     pass
@@ -1654,6 +1656,8 @@ def default(url: str, example: bool, browser_config: str, crawler_config: str, f
 
 def main():
     import sys
+    if sys.argv[1:2] == ["--version"]:
+        return cli()
     if len(sys.argv) < 2 or sys.argv[1] not in cli.commands:
         sys.argv.insert(1, "crawl")
     try:

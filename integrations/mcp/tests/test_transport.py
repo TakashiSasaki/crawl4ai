@@ -56,6 +56,7 @@ class FixtureBackend:
         self.fail_next_connection = False
         self.active = 0
         self.max_active = 0
+        self.slow_delay = 0.4
         self.health_version = UPSTREAM_VERSION
         self.tool = t.Tool(
             name="echo", description="Fixture tool", inputSchema={
@@ -83,7 +84,7 @@ class FixtureBackend:
                 if req.params.name == "rpc_error":
                     raise McpError(t.ErrorData(code=t.INVALID_PARAMS, message="Fixture rejects these parameters"))
                 if req.params.name == "slow":
-                    await asyncio.sleep(0.4)
+                    await asyncio.sleep(self.slow_delay)
                 if req.params.name == "error":
                     result = t.CallToolResult(isError=True,
                         content=[t.TextContent(type="text", text="Fixture tool failed")],
@@ -253,12 +254,20 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len([r for r in self.backend.requests if isinstance(r, t.CallToolRequest)]), 1)
 
     async def test_timeout_is_not_replayed_and_service_recovers(self):
-        async with self.adapter(call_timeout=0.16) as (session, _, _):
+        # A cold SSE handshake and lazy catalog lookup can exceed 160 ms.
+        # Prime the catalog and give the actual slow call time to reach the fixture.
+        self.backend.slow_delay = 3
+        async with self.adapter(call_timeout=1.5) as (session, _, _):
+            warmup = await session.call_tool("echo", {"value": "warmup"})
+            self.assertEqual(warmup.structuredContent["value"], "warmup")
+            self.backend.requests.clear()
             result = await session.call_tool("slow", {"value": "too-slow"})
             self.assertTrue(result.isError)
-            self.assertEqual(len([r for r in self.backend.requests if isinstance(r, t.CallToolRequest)]), 1)
+            self.assertEqual(result.structuredContent["error"]["reason"], "backend_timeout")
             result = await session.call_tool("echo", {"value": "next"})
             self.assertEqual(result.structuredContent["value"], "next")
+            self.assertEqual([r.params.name for r in self.backend.requests if isinstance(r, t.CallToolRequest)],
+                             ["slow", "echo"])
 
     async def test_concurrency_limit_returns_busy_without_starting_extra_work(self):
         async with self.adapter(max_concurrency=1, queue_timeout=0.03) as (session, _, _):

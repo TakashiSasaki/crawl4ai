@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64.0.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -58,7 +58,21 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 
+[project.urls]
+Homepage = "https://github.com/unclecode/crawl4ai"
+
 [project.optional-dependencies]
+mcp = [
+    "mcp>=1.30,<2",
+    "starlette>=0.48,<2",
+    "uvicorn>=0.54,<1",
+    "jsonschema>=4.18,<5",
+    "soupsieve>=2",
+    "pypdf>=6.21.4,<7",
+    "mistune>=3.4,<4",
+    "markdownify>=1.2.3,<2",
+    "exceptiongroup>=1.0; python_version < '3.11'",
+]
 pdf = ["pypdf"]  
 torch = ["torch", "nltk", "scikit-learn"]
 transformer = ["transformers", "tokenizers", "sentence-transformers"]
@@ -76,6 +90,7 @@ all = [
 ]
 
 [project.scripts]
+crawl4ai-mcp = "crawl4ai.agent_mcp.server:main"
 crawl4ai-download-models = "crawl4ai.model_loader:main"
 crawl4ai-migrate = "crawl4ai.migrations:main"
 crawl4ai-setup = "crawl4ai.install:post_install"
@@ -87,9 +102,7 @@ packages = {find = {where = ["."], include = ["crawl4ai*"]}}
 
 [tool.setuptools.package-data]
 crawl4ai = ["js_snippet/*.js", "crawlers/google_search/*.js"]
-
-[tool.setuptools.dynamic]
-version = {attr = "crawl4ai.__version__.__version__"}
+"crawl4ai.agent_mcp" = ["*.json", "data/*.json", "data/*.md", "web/*", "web/icons/*"]
 
 [tool.uv.sources]
 crawl4ai = { workspace = true }
