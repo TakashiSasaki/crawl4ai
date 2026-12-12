@@ -18,7 +18,7 @@ def create_app(settings=None, backend=None):
 
 
 def main():
-    _server.main(default_backend="sse")
+    _server.main(default_backend="sse", backends=("sse",))
 
 
 if __name__ == "__main__":

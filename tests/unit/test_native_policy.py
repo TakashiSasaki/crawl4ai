@@ -151,6 +151,16 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(context["ignore_https_errors"], False)
             self.assertIsNone(context["proxy"])  # inherit pinned launch proxy
 
+    async def test_serialized_nested_extraction_schema_round_trip(self):
+        from crawl4ai.async_configs import to_serializable_dict
+        from crawl4ai.extraction_strategy import JsonCssExtractionStrategy
+
+        schema = {"name": "Headings", "baseSelector": "article",
+                  "fields": [{"name": "title", "selector": "h1", "type": "text"}]}
+        strategy = JsonCssExtractionStrategy(schema)
+        config = self.policy.run_config({"extraction_strategy": to_serializable_dict(strategy)})
+        self.assertEqual(config.extraction_strategy.schema, schema)
+
     async def test_sdk_helper_proxy(self):
         validator = CacheValidator()
         self.addAsyncCleanup(validator.close)

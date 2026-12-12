@@ -62,35 +62,36 @@ def _reject():
     raise UntrustedConfigError("Unsupported native crawl configuration")
 
 
-def _check_tree(value, field=None, depth=0):
+def _check_tree(value, field=None, depth=0, *, data_only=False):
     """Reject non-JSON values and unexpected constructors *before* SDK loading."""
     if depth > 40:
         _reject()
-    if field in _BUILDERS and value is not None:
+    data_only = data_only or field in {"schema", "options"}
+    if not data_only and field in _BUILDERS and value is not None:
         if field in {"cache_mode", "match_mode"} and type(value) is str:
             return
         if type(value) is not dict or set(value) != {"type", "params"}:
             _reject()
     if type(value) is list:
         for item in value:
-            _check_tree(item, depth=depth + 1)
+            _check_tree(item, depth=depth + 1, data_only=data_only)
     elif type(value) is dict:
         if any(type(k) is not str or k in _DENIED for k in value):
             _reject()
         if "type" in value and ("params" in value or "value" in value):
             kind = value["type"]
             if kind == "dict" and set(value) == {"type", "value"}:
-                if field not in ("schema", "options") or type(value["value"]) is not dict:
+                if not data_only or type(value["value"]) is not dict:
                     _reject()
             elif (
-                set(value) != {"type", "params"} or type(kind) is not str
+                data_only or set(value) != {"type", "params"} or type(kind) is not str
                 or kind not in _BUILDERS.get(field, ())
                 or kind not in UNTRUSTED_ALLOWED_TYPES
                 or type(value["params"]) is not (str if kind in {"CacheMode", "MatchMode"} else dict)
             ):
                 _reject()
         for key, child in value.items():
-            _check_tree(child, key, depth + 1)
+            _check_tree(child, key, depth + 1, data_only=data_only)
     elif type(value) is float:
         if not math.isfinite(value):
             _reject()

@@ -363,10 +363,10 @@ def create_app(settings: Settings | None = None, *, backend: Backend | None = No
     return app
 
 
-def main(*, default_backend: str = "native") -> None:
+def main(*, default_backend: str = "native", backends=("native", "sse")) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version="%(prog)s " + version())
-    parser.add_argument("--backend", choices=("native", "sse"), default=default_backend)
+    parser.add_argument("--backend", choices=backends, default=default_backend)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
