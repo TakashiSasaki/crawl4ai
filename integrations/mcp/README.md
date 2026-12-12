@@ -31,10 +31,11 @@ before starting it. Keep test data and ports separate from the host service.
 | [`integrations/mcp/server.py`](server.py) | Compatibility launcher defaulting to SSE, importing the shared facade from this source tree |
 
 The upstream pin is [v0.9.6](https://github.com/unclecode/crawl4ai/tree/v0.9.6)
-(`7fc14a5a715636cebb0cb1620be55b292f3db910`). Merge `a3dfec4d6f11` imported
+(`7fc14a5a715636cebb0cb1620be55b292f3db910`). Merge `8177c72221d5` imported
 the complete bridge history as a Git subtree under `integrations/mcp`. Its
-second parent `4db33261afac` retains the original paths. Use
-`git log 4db33261afac -- server.py` for pre-import changes. Maintain the shared
+second parent `ea5515a3e571` retains the original paths. Use
+`git log ea5515a3e571 -- server.py` for pre-import changes. The bridge commit
+identities were rewritten to correct author and committer attribution. Maintain the shared
 implementation in the package. The [old raw SSE relay](legacy/README.md),
 [container setup](deploy/backend/README.md) and [paired deployment](deploy/rootfs/README.md)
 are historical references. The native recipe uses [service.py](deploy/rootfs/service.py).
