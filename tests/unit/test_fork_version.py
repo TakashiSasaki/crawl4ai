@@ -33,3 +33,25 @@ class ForkVersionTests(unittest.TestCase):
                     os.environ["CRAWL4AI_BUILD_REVISION"] = invalid
                     with self.assertRaises(ValueError):
                         run_path(str(target))
+
+    def test_exported_archive_rejects_conflicting_revision(self):
+        revision = "b" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "crawl4ai" / VERSION.name
+            target.parent.mkdir()
+            target.write_text(VERSION.read_text().replace("$Format:%H$", revision))
+            with patch.dict(os.environ, clear=True):
+                self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local." + revision[:12])
+                os.environ["CRAWL4AI_BUILD_REVISION"] = "c" * 40
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    run_path(str(target))
+
+    def test_copied_worktree_with_explicit_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "crawl4ai" / VERSION.name
+            target.parent.mkdir()
+            shutil.copyfile(VERSION, target)
+            (root / ".git").write_text("gitdir: missing-worktree-db\n")
+            with patch.dict(os.environ, CRAWL4AI_BUILD_REVISION="d" * 40):
+                self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local." + "d" * 12)

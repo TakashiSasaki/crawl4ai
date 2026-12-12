@@ -10,6 +10,9 @@ ARG APP_HOME=/app
 ARG GITHUB_REPO=https://github.com/unclecode/crawl4ai.git
 ARG GITHUB_BRANCH=main
 ARG USE_LOCAL=true
+# Supply the full fork SHA when building a copy of a linked worktree.
+# A git archive carries the same identifier through export-subst.
+ARG CRAWL4AI_BUILD_REVISION
 
 ENV PYTHONFAULTHANDLER=1 \
     PYTHONHASHSEED=random \

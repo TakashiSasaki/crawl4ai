@@ -13,8 +13,21 @@ def _source_version() -> str:
     revision = os.environ.get("CRAWL4AI_BUILD_REVISION")
     if revision is not None and not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("CRAWL4AI_BUILD_REVISION must be a full lowercase Git SHA")
+    archive = "$Format:%H$"
+    if re.fullmatch("[0-9a-f]{40}", archive):
+        if revision is not None and revision != archive:
+            raise ValueError("CRAWL4AI_BUILD_REVISION does not match the Git archive")
+        revision = archive
     dirty = False
-    if (root / ".git").exists():
+    dotgit = root / ".git"
+    checkout = dotgit.exists()
+    if dotgit.is_file() and revision is not None:
+        # A copied linked worktree has an external gitdir. Its operator may
+        # pass a full build revision when that directory is outside the image.
+        link = dotgit.read_text().strip()
+        if link.startswith("gitdir: ") and not (root / link[8:]).is_dir():
+            checkout = False
+    if checkout:
         def git(*args):
             return subprocess.check_output(
                 ["git", "--no-optional-locks", *args], cwd=root, text=True, stderr=subprocess.DEVNULL,
