@@ -4,6 +4,7 @@ Copyright (c) 2026 佐々木隆志 (Takashi Sasaki) <takashi316@gmail.com> (http
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import math
 import re
 
@@ -12,9 +13,22 @@ import soupsieve
 from .tool_errors import BackendToolFailure, ToolFailure
 
 
+CACHE_MODES = ("bypass", "enabled", "read_only", "write_only")
+CACHE_PROPERTY = {
+    "type": "string", "enum": list(CACHE_MODES), "default": "bypass",
+    "description": (
+        "Page cache use. bypass (default): always fetch the live page; the page cache is neither read nor written. "
+        "enabled: return the cached copy if one exists (no network fetch), otherwise fetch and store it. "
+        "read_only: return the cached copy if one exists, otherwise fetch without storing. "
+        "write_only: always fetch the live page and refresh the cached copy. "
+        "Cached copies have no expiry and do not retain the HTTP status, so a cache hit reports status_code=null. "
+        "The response reports cache_mode, cache_status (hit or fetched) and cached_at for hits."
+    ),
+}
+
 WAIT_PROPERTIES = {
     "wait_for_selector": {"type": "string", "minLength": 1, "maxLength": 1000,
-                          "description": "Wait for a visible element matching this CSS selector. JavaScript is not accepted. Forces a fresh fetch with cache writes retained."},
+                          "description": "Wait for a visible element matching this CSS selector. JavaScript is not accepted. Always fetches the live page; unless cache_mode=bypass is given, the result also refreshes the page cache (write_only). Cannot be combined with cache_mode enabled or read_only."},
     "wait_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000, "default": 10000,
                         "description": "CSS wait timeout in milliseconds; requires wait_for_selector."},
     "delay_seconds": {"type": "number", "minimum": 0, "maximum": 10, "default": 0,
@@ -44,7 +58,42 @@ def pop_wait_options(arguments):
     return {"selector": selector, "timeout_ms": supplied.get("wait_timeout_ms", 10000), "delay_seconds": delay}
 
 
-def crawl_arguments(url, wait, *, markdown_filter=None):
+def pop_cache_mode(arguments, wait):
+    """Return the caller's explicit cache_mode, or None when it was omitted."""
+    mode = arguments.pop("cache_mode", None)
+    if mode is not None and mode not in CACHE_MODES:
+        raise ToolFailure("cache_mode must be one of: " + ", ".join(CACHE_MODES) + ".",
+                          details={"parameter_path": ["cache_mode"]})
+    if wait is not None and mode in ("enabled", "read_only"):
+        raise ToolFailure("cache_mode=enabled or read_only cannot be combined with wait_for_selector or delay_seconds; "
+                          "waiting requires the live page. Use cache_mode=write_only or bypass.",
+                          details={"parameter_path": ["cache_mode"]})
+    return mode
+
+
+def effective_cache_mode(mode, wait):
+    if mode is not None:
+        return mode
+    # Waiting has always refreshed the page cache; other fetches bypass it.
+    return "write_only" if wait is not None else "bypass"
+
+
+def cache_report(row, mode, wait):
+    """Describe how the page cache served this request."""
+    effective = effective_cache_mode(mode, wait)
+    status = row.get("cache_status") if isinstance(row, dict) else None
+    hit = isinstance(status, str) and status.startswith("hit")
+    report = {"cache_mode": effective, "cache_status": "hit" if hit else "fetched"}
+    if hit:
+        cached_at = row.get("cached_at")
+        if isinstance(cached_at, (int, float)) and math.isfinite(cached_at):
+            report["cached_at"] = datetime.fromtimestamp(cached_at, timezone.utc).isoformat()
+        else:
+            report["cached_at"] = None
+    return report
+
+
+def crawl_arguments(url, wait, *, markdown_filter=None, cache_mode=None):
     if wait is not None and wait["selector"] is None and url.startswith("raw:"):
         # v0.9.5 otherwise takes the raw HTML shortcut and ignores browser delay.
         raise ToolFailure("For raw: HTML, delay_seconds requires wait_for_selector to enable rendered-page waiting.",
@@ -54,10 +103,13 @@ def crawl_arguments(url, wait, *, markdown_filter=None):
     if wait is not None:
         # Do not let cached, pre-hydration HTML satisfy a request for fresh DOM.
         # WRITE_ONLY persists the new result without evicting facade snapshots.
-        params.update(cache_mode={"type": "CacheMode", "params": "write_only"}, page_timeout=60000,
+        params.update(cache_mode={"type": "CacheMode", "params": cache_mode or "write_only"}, page_timeout=60000,
                       delay_before_return_html=wait["delay_seconds"])
         if wait["selector"] is not None:
             params.update(wait_for="css:" + wait["selector"], wait_for_timeout=wait["timeout_ms"])
+    elif cache_mode not in (None, "bypass"):
+        # BYPASS is the SDK default for CrawlerRunConfig; only send other modes.
+        params.update(cache_mode={"type": "CacheMode", "params": cache_mode})
     if markdown_filter is not None:
         generator = {}
         if markdown_filter == "fit":

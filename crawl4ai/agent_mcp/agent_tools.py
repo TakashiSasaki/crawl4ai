@@ -25,7 +25,8 @@ import soupsieve
 from .content_store import ContentStore
 from .content_cleanup import block_markdown, clean_markdown
 from .documents import bm25_context, document_view
-from .page_fetch import WAIT_PROPERTIES, crawl_arguments, first_page, page_markdown, pop_wait_options, wait_failure
+from .page_fetch import (CACHE_PROPERTY, WAIT_PROPERTIES, cache_report, crawl_arguments, first_page, page_markdown,
+                         pop_cache_mode, pop_wait_options, wait_failure)
 from .tool_errors import BackendToolFailure, ToolFailure, argument_failure
 
 LOGGER = logging.getLogger("crawl4ai_http.operations")
@@ -45,6 +46,9 @@ VIEW_PROPERTIES = {
     "heading_limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
 }
 RETENTION_DESCRIPTION = " Saved document IDs have no automatic expiry or eviction and survive service restarts while storage is retained; expires_at is null."
+PAGE_CACHE_DESCRIPTION = (" Page cache: by default (cache_mode=bypass) the live page is fetched and the page cache is neither read nor written;"
+                          " pass cache_mode=enabled or read_only to reuse a cached copy, or write_only to refresh it."
+                          " The response reports cache_mode and cache_status (hit or fetched).")
 ARRAY_EXTRACTION_EXAMPLE = {
     "type": "array", "x-selector": "table tr:has(td)",
     "items": {"type": "object", "properties": {
@@ -78,8 +82,10 @@ def annotate_tool_effects(tool):
             explanation = "Read-only: reads a saved document without modifying its contents."
         elif tool.name == "ask":
             explanation = "Read-only retrieval: does not modify bundled documentation or source code. May save an internal result snapshot."
+        elif tool.name in ("pdf", "screenshot"):
+            explanation = "Read-only retrieval: does not modify source websites or user data. Always fetches the live page (the page cache is not used) and saves the generated artifact."
         else:
-            explanation = "Read-only retrieval: does not modify source websites or user data. May save internal caches, document snapshots or generated artifacts."
+            explanation = "Read-only retrieval: does not modify source websites or user data. Saves the result as a document snapshot; writes the page cache only when cache_mode (or crawler_config.cache_mode for crawl) allows it."
     elif tool.name == "execute_js":
         hints = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
         explanation = "Executes caller-supplied JavaScript and may modify remote data."
@@ -106,7 +112,7 @@ def new_tools():
     return [
         extra_tool("read_document", "Read a stored document without fetching its URL again. Content uses Unicode character offsets. mode=outline lists H1-H3 with section IDs; section_id reads one section. Follow next_offset until has_more=false. If document_not_found is returned, repeat the original retrieval request; the URL cannot be reconstructed from the ID alone.",
                    {"document_id": {"type": "string"}, **VIEW_PROPERTIES}, ["document_id"]),
-        extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. Use attributes=[\"text\",\"href\"] for title/absolute-URL pairs in one fetch. Optional CSS wait_for_selector and delay_seconds support dynamic content. Results are paginated; large results are stored for read_document. No model credentials required.",
+        extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. Use attributes=[\"text\",\"href\"] for title/absolute-URL pairs in one fetch. Optional CSS wait_for_selector and delay_seconds support dynamic content. Results are paginated; large results are stored for read_document. No model credentials required." + PAGE_CACHE_DESCRIPTION,
                    {"url": {"type": "string"}, "css_selector": {"type": "string", "minLength": 1},
                     "attribute": {"type": "string"}, "include_html": {"type": "boolean", "default": False},
                     "output_format": {"type": "string", "enum": ["text", "markdown"], "default": "text",
@@ -117,11 +123,13 @@ def new_tools():
                                    "items": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z_:][A-Za-z0-9_.:-]*$"},
                                    "description": "Return dictionaries, e.g. [text, href], from the same elements in one fetch. text means readable text; missing attributes are null. href/src are resolved using the final page URL and HTML base. Cannot combine with attribute or include_html=true."},
                     **copy.deepcopy(WAIT_PROPERTIES),
+                    "cache_mode": copy.deepcopy(CACHE_PROPERTY),
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}, ["url", "css_selector"]),
-        extra_tool("extract_json", "Extract structured data using JSON Schema with CSS annotations. Put x-selector on the array schema to select repeated rows, and field selectors inside items. Example: " + json.dumps(ARRAY_EXTRACTION_EXAMPLE, separators=(",", ":")) + ". Header-only rows are excluded; missing optional fields are omitted. x-attribute selects an attribute. Output is validated against the schema. No LLM call is made.",
+        extra_tool("extract_json", "Extract structured data using JSON Schema with CSS annotations. Put x-selector on the array schema to select repeated rows, and field selectors inside items. Example: " + json.dumps(ARRAY_EXTRACTION_EXAMPLE, separators=(",", ":")) + ". Header-only rows are excluded; missing optional fields are omitted. x-attribute selects an attribute. Output is validated against the schema. No LLM call is made." + PAGE_CACHE_DESCRIPTION,
                    {"url": {"type": "string"}, "json_schema": {"type": "object"},
                     **copy.deepcopy(WAIT_PROPERTIES),
+                    "cache_mode": copy.deepcopy(CACHE_PROPERTY),
                     "base_selector": {"type": "string", "default": "body"}}, ["url", "json_schema"]),
     ]
 
@@ -138,6 +146,13 @@ def tool_schema(tool):
                 props[new] = props.pop(old)
         props.update(copy.deepcopy(VIEW_PROPERTIES))
         props.update(copy.deepcopy(WAIT_PROPERTIES))
+        props["cache_mode"] = copy.deepcopy(CACHE_PROPERTY)
+        if "cache_revision" in props:
+            props["cache_revision"] = {"anyOf": [{"type": "string"}, {"type": "null"}], "default": "0",
+                "description": "Legacy page-cache control; prefer cache_mode. \"0\" (default) means no legacy override. "
+                               "\"1\" reuses a cached copy (like cache_mode=enabled) and any other value refetches and "
+                               "overwrites the cached copy (like write_only); both skip HTTP status verification "
+                               "(status_code=null). Ignored when waiting; cannot be combined with cache_mode."}
         props["strip_tracking_urls"] = {"type": "boolean", "default": False,
             "description": "Opt-in: simplify known tracking parameters and ad redirect links while preserving content/product identifiers and recognized signed URLs. Original snapshot ID and cleanup counts are returned."}
         props.update({
@@ -147,12 +162,17 @@ def tool_schema(tool):
                             "description": "BM25: maximum matching paragraphs before adding neighbors."},
             "context_paragraphs": {"type": "integer", "minimum": 0, "maximum": 5, "default": 1},
         })
-        result.description = "Fetch Markdown with bounded output. Default returns at most 10000 Unicode characters plus document_id and next_offset. Use mode=outline for H1-H3, read_document for more, or section_id for a section. BM25 matches full paragraphs and includes configurable neighbors. cache_revision is a revision string, not a boolean bypass flag. Optional CSS wait_for_selector and delay_seconds support raw/fit/bm25 only; waiting forces fresh content and cache writes, regardless of cache_revision. wait_timeout_ms requires a selector; llm with waiting is rejected."
+        result.description = "Fetch Markdown with bounded output. Default returns at most 10000 Unicode characters plus document_id and next_offset. Use mode=outline for H1-H3, read_document for more, or section_id for a section. BM25 matches full paragraphs and includes configurable neighbors. Optional CSS wait_for_selector and delay_seconds support raw/fit/bm25 only and always fetch the live page; wait_timeout_ms requires a selector; llm with waiting is rejected." + PAGE_CACHE_DESCRIPTION + " cache_revision is a legacy alternative; prefer cache_mode."
     elif tool.name == "html":
         props.update({key: copy.deepcopy(VIEW_PROPERTIES[key]) for key in ("chunk_size", "offset")})
-        result.description = "Fetch processed HTML with bounded output. Continue using document_id and read_document; use extract_by_selector or extract_json for structured extraction."
+        props["cache_mode"] = copy.deepcopy(CACHE_PROPERTY)
+        result.description = "Fetch processed HTML with bounded output. Continue using document_id and read_document; use extract_by_selector or extract_json for structured extraction." + PAGE_CACHE_DESCRIPTION
     elif tool.name == "crawl":
-        result.description = "Fetch rendered pages from one or more URLs and return structured crawl results. Browser and crawler configuration are subject to backend restrictions. This deployment rejects caller-supplied JavaScript and disables hook actions."
+        result.description = ("Fetch rendered pages from one or more URLs and return structured crawl results. Browser and crawler configuration are subject to backend restrictions. This deployment rejects caller-supplied JavaScript and disables hook actions."
+                              " Page cache: crawler_config.cache_mode defaults to \"bypass\" (live fetch, no cache read or write);"
+                              " set \"enabled\", \"read_only\" or \"write_only\" to use the page cache. Each result row includes"
+                              " cache_status (\"hit\" when served from the cache, otherwise \"miss\") and cached_at for hits;"
+                              " cached rows have status_code=null.")
     elif tool.name == "ask":
         schema = {"type": "object", "additionalProperties": False, "properties": {
             "query": {"type": "string"}, "context_type": {"type": "string", "enum": ["doc", "code", "all"], "default": "doc"},
@@ -164,7 +184,7 @@ def tool_schema(tool):
         props["include_base64"] = {"type": "boolean", "default": False,
                                    "description": "Explicit opt-in only: include raw Base64 as well as artifact metadata."}
         result.description = ("Generate a PDF" if tool.name == "pdf" else "Capture a PNG screenshot") + \
-            ". Returns a protected download_url, artifact_id, MIME, size and SHA-256; PDF includes page_count. Binary data is not embedded unless include_base64=true. Treat the download URL as private."
+            ". Always fetches the live page (the page cache is not used). Returns a protected download_url, artifact_id, MIME, size and SHA-256; PDF includes page_count. Binary data is not embedded unless include_base64=true. Treat the download URL as private."
     result.inputSchema = schema
     if tool.name in KNOWN_TOOLS:
         result.outputSchema = {"type": "object"}
@@ -291,9 +311,10 @@ class AgentService:
         check_result(result)
         return result
 
-    async def rendered_page(self, url, wait, *, markdown_filter=None):
+    async def rendered_page(self, url, wait, *, markdown_filter=None, cache_mode=None):
         try:
-            payload = check_result(await self.upstream_call("crawl", crawl_arguments(url, wait, markdown_filter=markdown_filter)))
+            payload = check_result(await self.upstream_call("crawl", crawl_arguments(
+                url, wait, markdown_filter=markdown_filter, cache_mode=cache_mode)))
         except ToolFailure as error:
             raise wait_failure(error, wait) from None
         return first_page(payload)
@@ -397,11 +418,20 @@ class AgentService:
             if wait is not None and filtering not in {"raw", "fit", "bm25"}:
                 raise ToolFailure("Waiting supports filter_type raw, fit or bm25; llm with waiting is not supported.",
                                   details={"parameter_path": ["filter_type"]})
+            cache_mode = pop_cache_mode(args, wait)
+            if cache_mode is not None and wait is None and revision != "0":
+                raise ToolFailure("cache_mode and cache_revision cannot be combined; use cache_mode only.",
+                                  details={"parameter_path": ["cache_mode"]})
+            if cache_mode is not None and filtering not in {"raw", "fit", "bm25"}:
+                raise ToolFailure("cache_mode supports filter_type raw, fit or bm25.",
+                                  details={"parameter_path": ["cache_mode"]})
             status_code = None
             if wait is not None or (filtering in {"raw", "fit", "bm25"} and revision == "0"):
-                row = await self.rendered_page(source_url, wait, markdown_filter="raw" if filtering == "bm25" else filtering)
+                row = await self.rendered_page(source_url, wait, markdown_filter="raw" if filtering == "bm25" else filtering,
+                                               cache_mode=cache_mode)
                 text = page_markdown(row, filtering)
                 status_code = _row_http_status(row)
+                cache = cache_report(row, cache_mode, wait)
             else:
                 payload = check_result(await self.upstream_call("md", {**args, "f": "raw" if filtering == "bm25" else filtering,
                                                                            "q": query, "c": revision}))
@@ -409,10 +439,14 @@ class AgentService:
                     raise ToolFailure("Backend returned no Markdown.", "invalid_backend_result")
                 text = payload["markdown"]
                 status_code = _row_http_status(payload)
+                # The legacy endpoint does not report whether its cache was hit.
+                cache = {"cache_mode": "enabled" if revision == "1" else "write_only",
+                         "cache_status": "unknown", "cache_revision": revision}
             metadata = {
                 "filter_type": filtering,
                 "status_code": status_code,
                 "http_status_verified": status_code is not None,
+                **cache,
             }
             if strip_tracking:
                 metadata["original_document_id"] = self.store.put_document(text, kind="markdown", source_url=source_url)
@@ -451,6 +485,18 @@ class AgentService:
         if name == "ask":
             args.setdefault("context_type", "doc")
             args.setdefault("max_results", 5)
+        if name == "html":
+            cache_mode = pop_cache_mode(args, None)
+            if cache_mode not in (None, "bypass"):
+                # Only the crawl path can read or write the page cache.
+                from crawl4ai.utils import preprocess_html_for_schema
+                row = await self.rendered_page(source_url, None, cache_mode=cache_mode)
+                if not isinstance(row.get("html"), str):
+                    raise ToolFailure("Backend returned no HTML.", "invalid_backend_result")
+                identifier = self.store.put_document(preprocess_html_for_schema(row["html"]), kind="html", source_url=source_url)
+                status_code = _row_http_status(row)
+                return json_result({**document_view(self.store, identifier, **view), "status_code": status_code,
+                                    "http_status_verified": status_code is not None, **cache_report(row, cache_mode, None)})
         result = await self.upstream_call(name, args)
         payload = check_result(result)
         if name in ("html", "ask"):
@@ -461,7 +507,8 @@ class AgentService:
             view_payload = document_view(self.store, identifier, **view)
             if name == "html":
                 status_code = _row_http_status(payload) if isinstance(payload, dict) else None
-                view_payload.update(status_code=status_code, http_status_verified=status_code is not None)
+                view_payload.update(status_code=status_code, http_status_verified=status_code is not None,
+                                    cache_mode="bypass", cache_status="fetched")
             return json_result(view_payload)
         if isinstance(payload, dict):
             return json_result(self.bounded(payload, source_url=source_url))
@@ -469,6 +516,7 @@ class AgentService:
 
     async def extract(self, name, args):
         wait = pop_wait_options(args)
+        cache_mode = pop_cache_mode(args, wait)
         markdown = args.get("output_format") == "markdown"
         if markdown and ("attributes" in args or "attribute" in args or args.get("include_html")):
             raise ToolFailure("output_format=markdown cannot be combined with attributes, attribute or include_html=true.",
@@ -490,7 +538,7 @@ class AgentService:
             raise
         except Exception:
             raise ToolFailure("Invalid CSS selector.") from None
-        row = await self.rendered_page(args["url"], wait)
+        row = await self.rendered_page(args["url"], wait, cache_mode=cache_mode)
         html = row.get("html")
         if not isinstance(html, str):
             raise ToolFailure("Backend returned no rendered HTML.", "invalid_backend_result") from None
@@ -550,6 +598,7 @@ class AgentService:
             raise
         except Exception:
             raise ToolFailure("Invalid selector or extraction schema.") from None
+        result.update(cache_report(row, cache_mode, wait))
         if wait is not None:
             result.update(wait=wait, cache_read=False)
         return json_result(self.bounded(result, source_url=args["url"]))

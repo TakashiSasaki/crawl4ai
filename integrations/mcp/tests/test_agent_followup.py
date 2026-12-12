@@ -9,12 +9,58 @@ from mcp import types as t
 
 import test_agent_features as fixtures
 from agent_tools import ARRAY_EXTRACTION_EXAMPLE
+from _facade.agent_mcp.page_fetch import cache_report
 
 
 class FollowupTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixtures.AgentFeatureTests.asyncSetUp
     asyncTearDown = fixtures.AgentFeatureTests.asyncTearDown
     facade = fixtures.AgentFeatureTests.facade
+
+    async def test_page_cache_modes_and_waiting_conflicts(self):
+        url = "https://fixture.example/"
+        async with self.facade() as (session, _):
+            for mode in ("bypass", "enabled", "read_only", "write_only"):
+                with self.subTest(mode=mode):
+                    result = await session.call_tool("md", {"url": url, "filter_type": "raw", "cache_mode": mode})
+                    self.assertFalse(result.isError)
+                    self.assertEqual(result.structuredContent["cache_mode"], mode)
+                    self.assertEqual(result.structuredContent["cache_status"], "fetched")
+                    request = [r for r in self.backend.requests if isinstance(r, t.CallToolRequest)][-1]
+                    params = request.params.arguments["crawler_config"]["params"]
+                    if mode == "bypass":
+                        self.assertNotIn("cache_mode", params)
+                    else:
+                        self.assertEqual(params["cache_mode"]["params"], mode)
+            before = sum(isinstance(r, t.CallToolRequest) for r in self.backend.requests)
+            for extra in ({"cache_mode": "enabled", "wait_for_selector": "body"},
+                          {"cache_mode": "read_only", "delay_seconds": 1},
+                          {"cache_mode": "enabled", "cache_revision": "1"}):
+                result = await session.call_tool("md", {"url": url, **extra})
+                self.assertTrue(result.isError)
+            self.assertEqual(sum(isinstance(r, t.CallToolRequest) for r in self.backend.requests), before)
+
+    async def test_extraction_and_html_accept_cache_modes(self):
+        url = "https://fixture.example/"
+        cases = (
+            ("html", {"url": url}),
+            ("extract_by_selector", {"url": url, "css_selector": "h1"}),
+            ("extract_json", {"url": url, "json_schema": {"type": "object", "properties": {
+                "heading": {"type": "string", "x-selector": "h1"}}}}),
+        )
+        async with self.facade() as (session, _):
+            for name, args in cases:
+                with self.subTest(tool=name):
+                    result = await session.call_tool(name, {**args, "cache_mode": "read_only"})
+                    self.assertFalse(result.isError)
+                    self.assertEqual(result.structuredContent["cache_mode"], "read_only")
+                    request = [r for r in self.backend.requests if isinstance(r, t.CallToolRequest)][-1]
+                    self.assertEqual(request.params.arguments["crawler_config"]["params"]["cache_mode"]["params"], "read_only")
+
+    def test_cache_hit_report_preserves_timestamp(self):
+        report = cache_report({"cache_status": "hit", "cached_at": 1700000000}, "enabled", None)
+        self.assertEqual(report, {"cache_mode": "enabled", "cache_status": "hit",
+                                  "cached_at": "2023-11-14T22:13:20+00:00"})
 
     async def test_argument_errors_name_keys_paths_and_constraints_without_values(self):
         crawl = next(tool for tool in self.backend.tools if tool.name == "crawl")

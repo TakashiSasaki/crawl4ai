@@ -151,8 +151,10 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(tool.annotations.destructiveHint,False,name)
                 self.assertIs(tool.annotations.openWorldHint,name not in {"ask","read_document"},name)
                 self.assertIn("Read-only",tool.description)
-                if name not in {"ask","read_document"}:
-                    self.assertIn("internal caches",tool.description)
+                if name in {"pdf", "screenshot"}:
+                    self.assertIn("page cache is not used", tool.description)
+                elif name not in {"ask", "read_document"}:
+                    self.assertIn("page cache", tool.description)
             md=catalog["md"].inputSchema["properties"]
             self.assertTrue({"filter_type","query","cache_revision"}<=set(md))
             self.assertTrue({"f","q","c"}.isdisjoint(md))
