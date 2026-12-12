@@ -281,13 +281,13 @@ class VersionManager:
             return None
 
     def update_version(self):
-        """Update the version file to current library version"""
-        self.version_file.write_text(__version__.__version__)
+        """Record the upstream schema version shared by local builds."""
+        self.version_file.write_text(__version__.__version__.partition("+")[0])
 
     def needs_update(self):
         """Check if database needs update based on version"""
         installed = self.get_installed_version()
-        current = version.parse(__version__.__version__)
+        current = version.parse(__version__.__version__.partition("+")[0])
         return installed is None or installed < current
 
 
