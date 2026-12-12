@@ -57,6 +57,13 @@ class ForkWheelTests(unittest.TestCase):
                 metadata, = [path for path in archive.namelist() if path.endswith(".dist-info/METADATA")]
                 info = BytesHeaderParser().parsebytes(archive.read(metadata))
                 self.assertEqual(info["Version"], expected)
+                self.assertEqual(set(info.get_all("Project-URL")), {
+                    "Homepage, https://crawl4ai.com/",
+                    "Source, https://github.com/unclecode/crawl4ai",
+                    "Documentation, https://docs.crawl4ai.com",
+                    "Get a free API key, https://crawl4ai.com/signin/?ref=pip",
+                    "Fork, https://github.com/TakashiSasaki/crawl4ai",
+                })
                 self.assertIn("mcp", info.get_all("Provides-Extra"))
                 self.assertTrue(any(dep.startswith("mcp") and 'extra == "mcp"' in dep
                                     for dep in info.get_all("Requires-Dist")))
