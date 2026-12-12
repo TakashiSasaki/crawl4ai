@@ -158,7 +158,7 @@ def inside(args):
         if rollback:
             cmd = [args.rollback_app / ".venv/bin/python", args.rollback_app / "server.py"]
             credential = args.inside / "fixture-auth"
-            with credential.open("x", opener=lambda path, flags: os.open(path, flags, 0o600)) as fp:
+            with open(credential, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as fp:
                 fp.write("Bearer " + uuid.uuid4().hex)
             service_env["CRAWL4AI_AUTH_FILE"] = str(credential)
         with (state / "candidate.log").open("ab") as log:

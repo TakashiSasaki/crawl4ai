@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = ROOT / "crawl4ai" / "__version__.py"
+ARCHIVE = run_path(str(VERSION))["GIT_ARCHIVE_REVISION"]
 
 
 class ForkVersionTests(unittest.TestCase):
@@ -26,9 +27,10 @@ class ForkVersionTests(unittest.TestCase):
             target = Path(tmp) / "crawl4ai" / VERSION.name
             target.parent.mkdir()
             shutil.copyfile(VERSION, target)
-            with patch.dict(os.environ, CRAWL4AI_BUILD_REVISION="abcdef1234" * 4), \
+            revision = ARCHIVE if len(ARCHIVE) == 40 else "abcdef1234" * 4
+            with patch.dict(os.environ, CRAWL4AI_BUILD_REVISION=revision), \
                     patch("subprocess.check_output", side_effect=AssertionError):
-                self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local.abcdef1234ab")
+                self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local." + revision[:12])
                 for invalid in ("", "abcdef", "a" * 39 + "z", "a" * 40 + ".dirty"):
                     os.environ["CRAWL4AI_BUILD_REVISION"] = invalid
                     with self.assertRaises(ValueError):
@@ -39,7 +41,7 @@ class ForkVersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "crawl4ai" / VERSION.name
             target.parent.mkdir()
-            target.write_text(VERSION.read_text().replace("$Format:%H$", revision))
+            target.write_text(VERSION.read_text().replace(ARCHIVE, revision))
             with patch.dict(os.environ, clear=True):
                 self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local." + revision[:12])
                 os.environ["CRAWL4AI_BUILD_REVISION"] = "c" * 40
@@ -53,5 +55,6 @@ class ForkVersionTests(unittest.TestCase):
             target.parent.mkdir()
             shutil.copyfile(VERSION, target)
             (root / ".git").write_text("gitdir: missing-worktree-db\n")
-            with patch.dict(os.environ, CRAWL4AI_BUILD_REVISION="d" * 40):
-                self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local." + "d" * 12)
+            revision = ARCHIVE if len(ARCHIVE) == 40 else "d" * 40
+            with patch.dict(os.environ, CRAWL4AI_BUILD_REVISION=revision):
+                self.assertEqual(run_path(str(target))["__version__"], "0.9.6+local." + revision[:12])

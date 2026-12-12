@@ -23,7 +23,8 @@ class ForkWheelTests(unittest.TestCase):
             version("wheel")
         except PackageNotFoundError:
             self.skipTest("requires the project's build-system dependencies")
-        revision = "abcdef1234" * 4
+        archived = runpy.run_path(str(ROOT / "crawl4ai/__version__.py"))["GIT_ARCHIVE_REVISION"]
+        revision = archived if len(archived) == 40 else "abcdef1234" * 4
         expected = "0.9.6+local." + revision[:12]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
