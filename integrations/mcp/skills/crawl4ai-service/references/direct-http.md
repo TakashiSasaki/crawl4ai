@@ -38,11 +38,18 @@ cache, document and artifact writes are expected. Only `read_document` and
   parsing. Outline mode exposes H1–H3 and section IDs. Snapshots have
   `expires_at=null`. A missing ID yields `document_not_found`. Reissue the
   original request if recovery is necessary.
-- `md` accepts `filter_type`, `query` and `cache_revision`. Legacy `f/q/c`
-  aliases work unless they conflict. The revision is a string. With the
-  default `"0"`, raw, fit and BM25 use the crawl result for HTTP status.
-  Check `http_status_verified` before drawing a conclusion. Native mode
-  rejects `llm`. `ask` searches bundled documentation and code locally.
+- `md` accepts `filter_type`, `query`, `cache_mode` and legacy `cache_revision`.
+  Legacy `f/q/c` aliases work unless they conflict. `md`, `html`,
+  `extract_by_selector` and `extract_json` default to `cache_mode="bypass"`
+  (live fetch, no page-cache read or write); pass `enabled`, `read_only` or
+  `write_only` to use the page cache and check `cache_mode`, `cache_status`
+  (`hit` or `fetched`) and `cached_at`. `crawl` also defaults to
+  `crawler_config.cache_mode="bypass"`. `pdf` and `screenshot` always fetch
+  the live page. Legacy `cache_revision` cannot be combined with `cache_mode`.
+  With default `cache_revision="0"`, raw, fit and BM25 use the crawl result
+  for HTTP status (cache hits report `status_code=null`,
+  `http_status_verified=false`). Native mode rejects `llm`. `ask` searches
+  bundled documentation and code locally.
 - BM25 uses raw Markdown paragraphs with `score_ratio`, `max_results` and
   `context_paragraphs`. Tracking cleanup is opt-in and precedes filtering
   and pagination. Check `original_document_id` and `cleanup` when enabled.
@@ -53,7 +60,8 @@ cache, document and artifact writes are expected. Only `read_document` and
   External and dynamic references are refused.
 - `md` and both extractors support CSS `wait_for_selector`, `wait_timeout_ms`
   (1–30,000, default 10,000, requires a selector) and `delay_seconds` (0–10).
-  An active wait uses write-only caching and reports `cache_read=false`.
+  An active wait defaults to `write_only` caching (or `bypass` if explicitly
+  requested), rejects `enabled`/`read_only`, and reports `cache_read=false`.
   Delayed inline HTML also requires a selector. Distinguish `wait_timeout`
   from a successful empty match.
 - Check `isError`, `error.code`, `reason` and `parameter_path` where available.

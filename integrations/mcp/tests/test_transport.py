@@ -188,6 +188,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(init.capabilities.tools)
             self.assertIsNotNone(init.capabilities.resources)
             self.assertIsNone(init.capabilities.prompts)
+            self.assertIn("cache_mode", init.instructions)
+            self.assertIn("bypass", init.instructions)
             request = t.ListToolsRequest(method="tools/list", params=t.PaginatedRequestParams(cursor="page-2", _meta={"client": "test"}))
             result = await session.send_request(t.ClientRequest(request), t.ListToolsResult)
             self.assertEqual(result.tools[0].model_dump(), self.backend.tool.model_dump())

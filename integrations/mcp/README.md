@@ -82,10 +82,21 @@ IDだけから元URLを復元することはできません。`read_document` �
 `heading_limit` で目次自体も分割できます。`section_id` を指定した場合の `offset` は
 そのセクション内の文字位置です。
 
-`md` の公開引数は `filter_type`、`query`、`cache_revision` です。旧 `f`、`q`、`c` も
-内部で受け付けます。両表記で異なる値を指定した場合はエラーです。
-`cache_revision` は既存の改訂文字列であり、真偽値のキャッシュバイパスではありません。
+`md` の公開引数は `filter_type`、`query`、`cache_mode`、および旧互換の `cache_revision` です。
+旧 `f`、`q`、`c` も内部で受け付けますが、両表記で異なる値を指定した場合はエラーです。
 廃止された `output_path`、`hooks.code` はスキーマから除去します。
+
+`md`、`html`、`extract_by_selector`、`extract_json` はページキャッシュ制御引数 `cache_mode`
+（`bypass` / `enabled` / `read_only` / `write_only`）を受け付けます。既定は `bypass` で、
+毎回ライブ取得しページキャッシュの読み書きを行いません（`pdf` と `screenshot` も常にライブ取得です）。
+`enabled` はキャッシュがあればネットワーク取得せず返し、なければ取得して保存します。
+`read_only` はキャッシュがあれば返し、なければ取得のみ行います。`write_only` は常にライブ取得し
+キャッシュを更新します。応答には `cache_mode`、`cache_status`（`hit` または `fetched`）、
+ヒット時の `cached_at` が含まれます。ページキャッシュは HTTP ステータスを保持しないため、
+ヒット時は `status_code: null`（`http_status_verified: false`）となります。
+`crawl` は `crawler_config.cache_mode` で同様に制御でき、既定は `bypass` です。
+旧 `cache_revision` は `cache_mode` と併用できません（`"1"` のみ `enabled` 相当、その他は
+`write_only` 相当で、いずれもバックエンドの `md` 経路を使うためステータス検証を行いません）。
 
 ## BM25と構造化抽出
 
@@ -175,14 +186,18 @@ HTML取得には同じバックエンドの `crawl` を使います。
 {"name":"md","arguments":{"url":"https://example.com/","filter_type":"fit","wait_for_selector":"body","wait_timeout_ms":10000}}
 ```
 
-セレクタまたは正の追加待機を指定すると、保存済みHTMLを読まずに取得し、
-キャッシュ書き込みを有効にします。応答には `wait` と `cache_read: false` が入ります。
+セレクタまたは正の追加待機を指定すると、常にライブページを取得します。
+`cache_mode` 未指定時は `write_only` としてキャッシュを更新し、`cache_mode: "bypass"` を
+指定した場合はキャッシュ書き込みも行いません。`cache_mode` の `enabled` / `read_only` は
+待機引数と併用できません。応答には `wait` と `cache_read: false`、および `cache_mode` /
+`cache_status` が入ります。
 `raw:` HTMLの追加待機にはセレクタが必要です。CSS待機の時間切れは `wait_timeout`、
 正常な抽出結果0件は成功として区別します。
 
 `md` の `raw`、`fit`、`bm25` は、待機時または `cache_revision` が既定の
-`"0"` の場合、`crawl` の結果から取得先のHTTPステータスを確認します。
-待機なしで別の改訂文字列を指定した場合はバックエンドの `md` を使います。
+`"0"` の場合、`crawl` の結果から取得先のHTTPステータスを確認します（ただしキャッシュヒット時は
+`status_code: null`、`http_status_verified: false`）。
+待機なしで別の `cache_revision` を指定した場合はバックエンドの `md` を使います。
 ネイティブ版では `llm` を利用できません。`html` はスキーマ抽出向けに前処理したHTMLを返します。
 `md` と `html` でステータスが得られない場合、再取得せず
 `status_code: null` と `http_status_verified: false` を返します。
