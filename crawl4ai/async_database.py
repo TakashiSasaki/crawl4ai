@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from pathlib import Path
 import aiosqlite
@@ -19,6 +20,79 @@ base_directory = DB_PATH = os.path.join(
 )
 os.makedirs(DB_PATH, exist_ok=True)
 DB_PATH = os.path.join(base_directory, "crawl4ai.db")
+
+
+def _markdown_envelope(text: str) -> Optional[MarkdownGenerationResult]:
+    if not re.match(r"\s*\{", text):
+        return None
+    try:
+        fields = json.loads(text)
+        if not isinstance(fields.get("raw_markdown"), str):
+            return None
+        fields.setdefault("markdown_with_citations", "")
+        fields.setdefault("references_markdown", "")
+        return MarkdownGenerationResult(**fields)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _plain_markdown(text: str) -> MarkdownGenerationResult:
+    return MarkdownGenerationResult(
+        raw_markdown=text, markdown_with_citations="", references_markdown=""
+    )
+
+
+def _historical_bodies(paths: dict, refs: dict, loaded: dict) -> dict:
+    """Resolve exactly one extra layer, only with corroborating page fields."""
+    from .migrations import verified_blob
+
+    fields = {"html": "html", "markdown": "markdown"}
+    if refs["cleaned_html"]:
+        fields["cleaned_html"] = "cleaned"
+
+    for field in fields:
+        digest = loaded[field]
+        if (
+            not re.fullmatch("[0-9a-f]{16}", digest)
+            or generate_content_hash(digest) != refs[field]
+        ):
+            return {}
+
+    bodies = {}
+    for field, kind in fields.items():
+        try:
+            data = verified_blob(paths[kind], loaded[field])
+            if data is None:
+                return {}
+            bodies[field] = data.decode("utf-8")
+        except (OSError, UnicodeError):
+            return {}
+        if field != "markdown" and not re.search(
+            r"<[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>", bodies[field]
+        ):
+            return {}
+
+    markdown = bodies["markdown"]
+    envelope = _markdown_envelope(markdown)
+    if envelope is None:
+        # The old StringCompatibleMarkdown writer stored newline-terminated
+        # text, including blank pages. Require a complete document and a
+        # separate cleaned fragment in addition to all three verified chains.
+        html = bodies["html"]
+        if (
+            "cleaned_html" not in bodies
+            or loaded["html"] == loaded["cleaned_html"]
+            or not re.match(r"\s*(?:<!doctype[^>]+>\s*)?<html[\s>]", html, re.I)
+            or not re.search(r"<body[\s>]", html, re.I)
+            or not re.search(r"</html>\s*\Z", html, re.I)
+            or not markdown.endswith("\n")
+            or markdown.lstrip().startswith("{")
+            or re.fullmatch("[0-9a-fA-F]{16}", markdown.strip())
+        ):
+            return {}
+        envelope = _plain_markdown(markdown)
+    bodies["markdown"] = envelope
+    return bodies
 
 
 class AsyncDatabaseManager:
@@ -69,7 +143,7 @@ class AsyncDatabaseManager:
                     run_migration,
                 )  # Import here to avoid circular imports
 
-                await run_migration()
+                await run_migration(self.db_path)
                 self.version_manager.update_version()  # Update stored version after successful migration
                 self.logger.success(
                     "Version update completed successfully", tag="COMPLETE"
@@ -319,7 +393,6 @@ class AsyncDatabaseManager:
                     "markdown": row_dict["markdown"],
                     "extracted_content": row_dict["extracted_content"],
                     "screenshot": row_dict["screenshot"],
-                    "screenshots": row_dict["screenshot"],
                 }
 
                 for field, hash_value in content_fields.items():
@@ -332,13 +405,21 @@ class AsyncDatabaseManager:
                     else:
                         row_dict[field] = ""
 
-                # Parse JSON fields
+                # Ordinary hits need no further file reads or body hashing.
+                if len(row_dict["html"]) == 16 and len(row_dict["markdown"]) == 16:
+                    recovered = await asyncio.to_thread(
+                        _historical_bodies, self.content_paths, content_fields, row_dict
+                    )
+                    row_dict.update(recovered)
+
+                markdown = row_dict["markdown"]
+                if isinstance(markdown, str):
+                    row_dict["markdown"] = _markdown_envelope(markdown) or _plain_markdown(markdown)
                 json_fields = [
                     "media",
                     "links",
                     "metadata",
                     "response_headers",
-                    "markdown",
                 ]
                 for field in json_fields:
                     try:
@@ -346,21 +427,7 @@ class AsyncDatabaseManager:
                             json.loads(row_dict[field]) if row_dict[field] else {}
                         )
                     except json.JSONDecodeError:
-                        # Very UGLY, never mention it to me please
-                        if field == "markdown" and isinstance(row_dict[field], str):
-                            row_dict[field] = MarkdownGenerationResult(
-                                raw_markdown=row_dict[field] or "",
-                                markdown_with_citations="",
-                                references_markdown="",
-                                fit_markdown="",
-                                fit_html="",
-                            )
-                        else:
-                            row_dict[field] = {}
-
-                if isinstance(row_dict["markdown"], Dict):
-                    if row_dict["markdown"].get("raw_markdown"):
-                        row_dict["markdown"] = row_dict["markdown"]["raw_markdown"]
+                        row_dict[field] = {}
 
                 # Parse downloaded_files
                 try:
@@ -659,7 +726,7 @@ class AsyncDatabaseManager:
 
         file_path = os.path.join(self.content_paths[content_type], content_hash)
         try:
-            async with aiofiles.open(file_path, "r", encoding="utf-8") as f:
+            async with aiofiles.open(file_path, "r", encoding="utf-8", newline="") as f:
                 return await f.read()
         except:
             self.logger.error(

@@ -1,116 +1,96 @@
 import os
 import asyncio
+import re
+import tempfile
 from pathlib import Path
 import aiosqlite
 from typing import Optional
 import xxhash
-import aiofiles
-import shutil
 from datetime import datetime
 from .async_logger import AsyncLogger, LogLevel
+from .utils import ensure_content_dirs, generate_content_hash
 
 # Initialize logger
 logger = AsyncLogger(log_level=LogLevel.DEBUG, verbose=True)
 
-# logging.basicConfig(level=logging.INFO)
-# logger = logging.getLogger(__name__)
+
+def verified_blob(directory: str, digest: str) -> Optional[bytes]:
+    """Only recognize references to matching bytes in this field's store."""
+    if not re.fullmatch("[0-9a-f]{16}", digest):
+        return None
+    path = Path(directory, digest)
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    return data if xxhash.xxh64(data).hexdigest() == digest else None
 
 
 class DatabaseMigration:
     def __init__(self, db_path: str):
         self.db_path = db_path
-        self.content_paths = self._ensure_content_dirs(os.path.dirname(db_path))
+        self.content_paths = ensure_content_dirs(os.path.dirname(db_path))
 
-    def _ensure_content_dirs(self, base_path: str) -> dict:
-        dirs = {
-            "html": "html_content",
-            "cleaned": "cleaned_html",
-            "markdown": "markdown_content",
-            "extracted": "extracted_content",
-            "screenshots": "screenshots",
-        }
-        content_paths = {}
-        for key, dirname in dirs.items():
-            path = os.path.join(base_path, dirname)
-            os.makedirs(path, exist_ok=True)
-            content_paths[key] = path
-        return content_paths
-
-    def _generate_content_hash(self, content: str) -> str:
-        x = xxhash.xxh64()
-        x.update(content.encode())
-        content_hash = x.hexdigest()
-        return content_hash
-        # return hashlib.sha256(content.encode()).hexdigest()
-
-    async def _store_content(self, content: str, content_type: str) -> str:
+    async def _store_content(self, content: Optional[str], content_type: str) -> Optional[str]:
         if not content:
-            return ""
+            return content
+        return await asyncio.to_thread(self._externalize, content, content_type)
 
-        content_hash = self._generate_content_hash(content)
-        file_path = os.path.join(self.content_paths[content_type], content_hash)
+    def _externalize(self, content: str, content_type: str) -> str:
+        directory = self.content_paths[content_type]
+        if verified_blob(directory, content) is not None:
+            return content
 
-        if not os.path.exists(file_path):
-            async with aiofiles.open(file_path, "w", encoding="utf-8") as f:
-                await f.write(content)
-
-        return content_hash
+        digest = generate_content_hash(content)
+        path = Path(directory, digest)
+        data = content.encode("utf-8")
+        try:
+            with path.open("xb") as blob:
+                blob.write(data)
+        except FileExistsError:
+            if verified_blob(directory, digest) != data:
+                raise ValueError("Existing cache blob differs from migration content")
+        return digest
 
     async def migrate_database(self):
         """Migrate existing database to file-based storage"""
-        # logger.info("Starting database migration...")
         logger.info("Starting database migration...", tag="INIT")
 
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 # Get all rows
                 async with db.execute(
-                    """SELECT url, html, cleaned_html, markdown, 
+                    """SELECT url, html, cleaned_html, markdown,
                        extracted_content, screenshot FROM crawled_data"""
                 ) as cursor:
                     rows = await cursor.fetchall()
 
                 migrated_count = 0
                 for row in rows:
-                    (
-                        url,
-                        html,
-                        cleaned_html,
-                        markdown,
-                        extracted_content,
-                        screenshot,
-                    ) = row
-
-                    # Store content in files and get hashes
-                    html_hash = await self._store_content(html, "html")
-                    cleaned_hash = await self._store_content(cleaned_html, "cleaned")
-                    markdown_hash = await self._store_content(markdown, "markdown")
-                    extracted_hash = await self._store_content(
-                        extracted_content, "extracted"
+                    url, html, cleaned, markdown, extracted, screenshot = row
+                    hashes = (
+                        await self._store_content(html, "html"),
+                        await self._store_content(cleaned, "cleaned"),
+                        await self._store_content(markdown, "markdown"),
+                        await self._store_content(extracted, "extracted"),
+                        await self._store_content(screenshot, "screenshots"),
                     )
-                    screenshot_hash = await self._store_content(
-                        screenshot, "screenshots"
-                    )
+                    if hashes == row[1:]:
+                        continue
 
-                    # Update database with hashes
                     await db.execute(
                         """
-                        UPDATE crawled_data 
-                        SET html = ?, 
+                        UPDATE crawled_data
+                        SET html = ?,
                             cleaned_html = ?,
                             markdown = ?,
                             extracted_content = ?,
                             screenshot = ?
                         WHERE url = ?
                     """,
-                        (
-                            html_hash,
-                            cleaned_hash,
-                            markdown_hash,
-                            extracted_hash,
-                            screenshot_hash,
-                            url,
-                        ),
+                        (*hashes, url),
                     )
 
                     migrated_count += 1
@@ -124,45 +104,42 @@ class DatabaseMigration:
                 )
 
         except Exception as e:
-            # logger.error(f"Migration failed: {e}")
             logger.error(
                 message="Migration failed: {error}",
                 tag="ERROR",
                 params={"error": str(e)},
             )
-            raise e
+            raise
 
 
-async def backup_database(db_path: str) -> str:
-    """Create backup of existing database"""
+async def backup_database(db_path: str) -> Optional[str]:
+    """Take a consistent snapshot, including commits still in the WAL."""
     if not os.path.exists(db_path):
         logger.info("No existing database found. Skipping backup.", tag="INIT")
         return None
 
-    # Create backup with timestamp
+    source = Path(db_path).absolute()
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = f"{db_path}.backup_{timestamp}"
-
+    fd, backup_path = tempfile.mkstemp(
+        dir=source.parent, prefix=f"{source.name}.backup_{timestamp}_"
+    )
+    os.close(fd)
     try:
-        # Wait for any potential write operations to finish
-        await asyncio.sleep(1)
-
-        # Create backup
-        shutil.copy2(db_path, backup_path)
-        logger.info(f"Database backup created at: {backup_path}", tag="COMPLETE")
-        return backup_path
-    except Exception as e:
-        # logger.error(f"Backup failed: {e}")
-        logger.error(
-            message="Migration failed: {error}", tag="ERROR", params={"error": str(e)}
-        )
-        raise e
+        async with aiosqlite.connect(source.as_uri() + "?mode=ro", uri=True) as db:
+            async with aiosqlite.connect(backup_path) as target:
+                await db.backup(target)
+    except BaseException:
+        os.unlink(backup_path)
+        raise
+    logger.info(f"Database backup created at: {backup_path}", tag="COMPLETE")
+    return backup_path
 
 
 async def run_migration(db_path: Optional[str] = None):
     """Run database migration"""
     if db_path is None:
-        db_path = os.path.join(Path.home(), ".crawl4ai", "crawl4ai.db")
+        base = os.getenv("CRAWL4_AI_BASE_DIRECTORY", Path.home())
+        db_path = os.path.join(base, ".crawl4ai", "crawl4ai.db")
 
     if not os.path.exists(db_path):
         logger.info("No existing database found. Skipping migration.", tag="INIT")
