@@ -1,0 +1,24 @@
+{
+  "name": "crawl4ai-native-mcp",
+  "unit": "crawl4ai-mcp-http.service",
+  "build": "deploy/native-mcp/build.sh",
+  "working_directory": "@HOME@/.local/share/crawl4ai-runtime",
+  "command": ["@APP@/.venv/bin/crawl4ai-mcp"],
+  "environment": [
+    "CRAWL4AI_HTTP_PORT=8784",
+    "CRAWL4AI_CONTENT_DIR=@HOME@/.local/share/crawl4ai-mcp",
+    "CRAWL4_AI_BASE_DIRECTORY=@HOME@/.local/share/crawl4ai-runtime/sdk",
+    "PLAYWRIGHT_BROWSERS_PATH=@HOME@/.local/share/crawl4ai-runtime/browsers/pw-1.66.0-pr-1.64.4",
+    "CRAWL4AI_DISABLED_TOOLS=execute_js",
+    "LITELLM_LOCAL_MODEL_COST_MAP=True",
+    "HF_HUB_OFFLINE=1",
+    "PYTHONDONTWRITEBYTECODE=1"
+  ],
+  "required_state": [
+    "@HOME@/.local/share/crawl4ai-runtime/sdk/.crawl4ai/crawl4ai.db",
+    "@HOME@/.local/share/crawl4ai-mcp/content.sqlite3",
+    "@HOME@/.local/share/crawl4ai-mcp/.download-key",
+    "@HOME@/.local/share/crawl4ai-runtime/browsers/pw-1.66.0-pr-1.64.4"
+  ],
+  "health": "http://127.0.0.1:8784/healthz"
+}

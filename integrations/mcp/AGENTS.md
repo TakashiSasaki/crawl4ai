@@ -1,16 +1,18 @@
 # Crawl4AI HTTP adapter
 
-Read `/data/AGENTS.md` and `/data/crawl4ai-mcp/AGENTS.md` before workspace changes.
+On this host, follow `/data/AGENTS.md` and the fork workspace instructions in
+`/data/crawl4ai/AGENTS.md`.
 
-The adapter speaks Streamable HTTP externally and authenticated MCP/SSE to the
-existing backend. The agent facade intentionally adds bounded document output,
+The fork serves Streamable HTTP through its packaged native SDK backend.
+The historical adapter retains an authenticated MCP/SSE rollback path.
+The agent facade intentionally adds bounded document output,
 artifacts, descriptive schemas and extraction tools. Preserve old argument
 aliases internally and forward unrelated MCP operations without alteration.
 
 ChatGPT continues to use `tunnel-client@crawl4ai.service`. Its existing bridge
 path now relays to the common local HTTP service; retain the profile/ID and wait
 for dispatcher active=0 before restarting that owning service. Do not restart
-the backend to deploy this adapter. Bind to loopback. Artifact URLs require
+the tunnel to deploy the HTTP service. Bind to loopback. Artifact URLs require
 their per-object token; never log those tokens or expose the storage directory.
 
 Validate with `.venv/bin/python -m unittest discover -s tests -v` and
