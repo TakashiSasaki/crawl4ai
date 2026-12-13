@@ -46,6 +46,14 @@ class BackendToolFailure(ToolFailure):
             message = "The Crawl4AI backend timed out while running the tool."
             retryable = True
             retry_after_seconds = 5
+        elif status_code == 404:
+            reason = "target_not_found"
+            message = "The target page was not found (HTTP 404)."
+            retryable = False
+        elif status_code == 410:
+            reason = "target_gone"
+            message = "The target page is no longer available (HTTP 410)."
+            retryable = False
         elif re.search(
             r"\b(?:captcha|datadome|cloudflare|turnstile|perimeterx|akamai|incapsula|anti-bot(?:\s+(?:challenge|protection))?|bot protection|challenge detected|challenge page)\b",
             diagnostic,
@@ -66,14 +74,6 @@ class BackendToolFailure(ToolFailure):
         elif status_code == 403 or re.search(r"\b(?:access denied|forbidden|blocked)\b", diagnostic, re.I):
             reason = "target_access_denied"
             message = "The target site denied access."
-            retryable = False
-        elif status_code == 404:
-            reason = "target_not_found"
-            message = "The target page was not found (HTTP 404)."
-            retryable = False
-        elif status_code == 410:
-            reason = "target_gone"
-            message = "The target page is no longer available (HTTP 410)."
             retryable = False
         elif status_code == 406:
             reason = "target_http_error"

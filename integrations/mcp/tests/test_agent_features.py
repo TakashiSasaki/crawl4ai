@@ -216,6 +216,13 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(f"error_code={reason}",captured.output[0])
                     self.assertIn(f"reason={reason}",captured.output[0])
             self.backend.crawl_status_code=404
+            self.backend.crawl_error="Anti-bot challenge"
+            short_404=await session.call_tool("md",{"url":"https://missing.example/short-404"})
+            self.assertTrue(short_404.isError)
+            self.assertEqual(short_404.structuredContent["error"]["code"],"target_not_found")
+            self.assertEqual(short_404.structuredContent["error"]["status_code"],404)
+            self.backend.crawl_error=None
+            self.backend.crawl_status_code=404
             crawl_result=await session.call_tool("crawl",{"urls":["https://missing.example/article"]})
             self.assertTrue(crawl_result.isError)
             self.assertEqual(crawl_result.structuredContent["error"]["code"],"target_not_found")
