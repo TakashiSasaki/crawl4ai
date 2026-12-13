@@ -190,6 +190,21 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(init.capabilities.prompts)
             self.assertIn("cache_mode", init.instructions)
             self.assertIn("bypass", init.instructions)
+            from crawl4ai.agent_mcp.server import _BenignDiscoverProbeFilter
+            import logging
+            flt = _BenignDiscoverProbeFilter()
+            discover_rec = logging.LogRecord(
+                "root", logging.WARNING, "", 0,
+                "Failed to validate request: 31 validation errors for ClientRequest\n"
+                "  Input should be 'ping' [type=literal_error, input_value='server/discover', input_type=str]",
+                (), None,
+            )
+            other_rec = logging.LogRecord(
+                "root", logging.WARNING, "", 0,
+                "Failed to validate request: invalid params", (), None,
+            )
+            self.assertFalse(flt.filter(discover_rec))
+            self.assertTrue(flt.filter(other_rec))
             request = t.ListToolsRequest(method="tools/list", params=t.PaginatedRequestParams(cursor="page-2", _meta={"client": "test"}))
             result = await session.send_request(t.ClientRequest(request), t.ListToolsResult)
             self.assertEqual(result.tools[0].model_dump(), self.backend.tool.model_dump())

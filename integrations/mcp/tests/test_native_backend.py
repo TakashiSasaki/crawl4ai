@@ -522,7 +522,35 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             result = await service.call_tool(request("execute_js", url="raw:<p>Garden</p>", scripts=[]))
             self.assertEqual(result.structuredContent["error"]["code"], "tool_disabled")
             result = await service.call_tool(request("md", url="raw:<p>Garden</p>", f="llm"))
-            self.assertEqual(result.structuredContent["error"]["code"], 400)
+            self.assertEqual(result.structuredContent["error"]["code"], "target_http_error")
+            self.assertEqual(result.structuredContent["error"]["status_code"], 400)
+            factory.assert_not_called()
+
+    async def test_cache_hit_skips_browser_startup(self):
+        from crawl4ai.models import MarkdownGenerationResult
+        service = self.service()
+        cached = CrawlResult(
+            url="https://fixture.example/",
+            html="<html><body><h1>Cached</h1><p>Body</p></body></html>",
+            cleaned_html="<h1>Cached</h1><p>Body</p>",
+            markdown=MarkdownGenerationResult(
+                raw_markdown="# Cached\n\nBody",
+                markdown_with_citations="",
+                references_markdown="",
+                fit_markdown="# Cached\n\nBody",
+            ),
+            success=True,
+            cached_at=1700000000.0,
+        )
+        with patch.object(native.async_db_manager, "aget_cached_url", AsyncMock(return_value=cached)), \
+                patch.object(native, "AsyncWebCrawler") as factory:
+            result = await service.call_tool(request(
+                "md", url="https://fixture.example/", filter_type="raw", cache_mode="enabled",
+            ))
+            self.assertFalse(result.isError)
+            self.assertEqual(result.structuredContent["cache_status"], "hit")
+            self.assertEqual(result.structuredContent["cache_mode"], "enabled")
+            self.assertIn("Cached", result.structuredContent["content"])
             factory.assert_not_called()
 
     async def test_cancel_during_cleanup(self):

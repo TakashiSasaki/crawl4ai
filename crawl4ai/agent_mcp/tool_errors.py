@@ -115,7 +115,9 @@ class BackendToolFailure(ToolFailure):
             details["retry_after_seconds"] = retry_after_seconds
         if status_code is not None:
             details["status_code"] = status_code
-        super().__init__(message, code, details=details)
+        # Always emit a string error code so clients that require string codes
+        # preserve structured error fields (status_code, reason, operation_id).
+        super().__init__(message, reason if type(code) is int else code, details=details)
 
 
 def safe_name(value) -> str:

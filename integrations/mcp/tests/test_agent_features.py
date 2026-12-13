@@ -192,9 +192,10 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
         async with self.facade() as (session,_):
             with self.assertLogs("crawl4ai_http.operations",level="INFO") as captured:
                 result=await session.call_tool("md",{"url":"https://error.example/"})
-            self.assertTrue(result.isError); self.assertEqual(result.structuredContent["error"]["code"],403)
+            self.assertTrue(result.isError); self.assertEqual(result.structuredContent["error"]["code"],"target_access_denied")
+            self.assertEqual(result.structuredContent["error"]["status_code"],403)
             self.assertEqual(result.structuredContent["error"]["reason"], "target_access_denied")
-            self.assertIn("status=error",captured.output[0]); self.assertIn("error_code=403",captured.output[0])
+            self.assertIn("status=error",captured.output[0]); self.assertIn("error_code=target_access_denied",captured.output[0])
             self.assertIn("reason=target_access_denied", captured.output[0])
             self.assertNotIn("error.example",str(captured.output)); self.assertNotIn("Access denied",str(captured.output))
 
@@ -208,16 +209,17 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                         result=await session.call_tool("md",{"url":"https://missing.example/article","f":"fit"})
                     self.assertTrue(result.isError)
                     err=result.structuredContent["error"]
-                    self.assertEqual(err["code"],status)
+                    self.assertEqual(err["code"],reason)
                     self.assertEqual(err["status_code"],status)
                     self.assertEqual(err["reason"],reason)
                     self.assertNotIn("document_id",result.structuredContent)
-                    self.assertIn(f"error_code={status}",captured.output[0])
+                    self.assertIn(f"error_code={reason}",captured.output[0])
                     self.assertIn(f"reason={reason}",captured.output[0])
             self.backend.crawl_status_code=404
             crawl_result=await session.call_tool("crawl",{"urls":["https://missing.example/article"]})
             self.assertTrue(crawl_result.isError)
-            self.assertEqual(crawl_result.structuredContent["error"]["code"],404)
+            self.assertEqual(crawl_result.structuredContent["error"]["code"],"target_not_found")
+            self.assertEqual(crawl_result.structuredContent["error"]["status_code"],404)
 
     async def test_redirect_status_multi_url_crawl_and_unverified_paths(self):
         self.backend.markdown="# Ok\n\nBody."
@@ -233,7 +235,8 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.backend.redirected_status_code=404
             bad_redirect=await session.call_tool("md",{"url":"https://redirect.example/missing"})
             self.assertTrue(bad_redirect.isError)
-            self.assertEqual(bad_redirect.structuredContent["error"]["code"],404)
+            self.assertEqual(bad_redirect.structuredContent["error"]["code"],"target_not_found")
+            self.assertEqual(bad_redirect.structuredContent["error"]["status_code"],404)
             self.assertEqual(bad_redirect.structuredContent["error"]["reason"],"target_not_found")
 
             self.backend.redirected_status_code=None
@@ -251,13 +254,15 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data["results"][0]["success"])
             self.assertEqual(data["results"][0]["status_code"],200)
             self.assertFalse(data["results"][1]["success"])
-            self.assertEqual(data["results"][1]["error"]["code"],404)
+            self.assertEqual(data["results"][1]["error"]["code"],"target_not_found")
+            self.assertEqual(data["results"][1]["error"]["status_code"],404)
             self.assertEqual(data["results"][1]["error"]["reason"],"target_not_found")
 
             self.backend.crawl_url_overrides={"https://missing.example/":{"status_code":404},"https://missing2.example/":{"status_code":403}}
             all_failed=await session.call_tool("crawl",{"urls":["https://missing.example/","https://missing2.example/"]})
             self.assertTrue(all_failed.isError)
-            self.assertEqual(all_failed.structuredContent["error"]["code"],404)
+            self.assertEqual(all_failed.structuredContent["error"]["code"],"target_not_found")
+            self.assertEqual(all_failed.structuredContent["error"]["status_code"],404)
 
             html_res=await session.call_tool("html",{"url":"https://fixture.example/"})
             self.assertFalse(html_res.isError)
@@ -293,7 +298,8 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             reconstructed=json.loads(content)
             self.assertTrue(reconstructed["results"][0]["success"])
             self.assertFalse(reconstructed["results"][1]["success"])
-            self.assertEqual(reconstructed["results"][1]["error"]["code"],404)
+            self.assertEqual(reconstructed["results"][1]["error"]["code"],"target_not_found")
+            self.assertEqual(reconstructed["results"][1]["error"]["status_code"],404)
 
     async def test_blocked_proxy_stats_and_timeout_failures_are_classified(self):
         async with self.facade() as (session,_):
@@ -401,7 +407,8 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                     result=await session.call_tool("md",{"url":"https://status.example/page"})
                     self.assertTrue(result.isError)
                     err=result.structuredContent["error"]
-                    self.assertEqual(err["code"],status)
+                    self.assertEqual(err["code"],expected_reason)
+                    self.assertEqual(err["status_code"],status)
                     self.assertEqual(err["reason"],expected_reason)
                     self.assertIs(err["retryable"],expected_retryable)
                     if expected_retryable:

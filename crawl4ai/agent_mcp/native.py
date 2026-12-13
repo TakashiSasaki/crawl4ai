@@ -22,7 +22,7 @@ from mcp import types as t
 from mcp.shared.exceptions import McpError
 import psutil
 
-from .. import AsyncLogger, AsyncWebCrawler, CrawlResult, RateLimiter, SemaphoreDispatcher
+from .. import AsyncLogger, AsyncWebCrawler, CacheMode, CrawlResult, RateLimiter, SemaphoreDispatcher
 from ..async_database import async_db_manager
 from ..models import CrawlResultContainer
 from ..processors.pdf import PDFContentScrapingStrategy, PDFCrawlerStrategy
@@ -149,6 +149,37 @@ async def _finish(cleanup):
         task.result()
         if cancelled is not None:
             raise cancelled
+
+
+async def _cached_hit(url, config):
+    """Serve a verified SDK cache hit without launching Chromium."""
+    if (
+        not isinstance(url, str)
+        or not url.startswith(("http://", "https://"))
+        or config.cache_mode not in (CacheMode.ENABLED, CacheMode.READ_ONLY)
+        or config.screenshot
+        or config.pdf
+        or config.check_cache_freshness
+        or config.js_code
+        or config.wait_for
+        or config.extraction_strategy is not None
+        or config.prefetch
+    ):
+        return None
+    cached = await async_db_manager.aget_cached_url(url)
+    if not cached or not cached.success or not cached.html:
+        return None
+    cached.cache_status = "hit"
+    cached.redirected_url = cached.redirected_url or url
+    gen = getattr(config, "markdown_generator", None)
+    if gen is not None and getattr(gen, "content_filter", None) is not None:
+        md = cached.markdown
+        if not (md is not None and getattr(md, "fit_markdown", None)):
+            source_html = cached.cleaned_html or cached.html
+            cached.markdown = await anyio.to_thread.run_sync(
+                lambda: gen.generate_markdown(input_html=source_html, base_url=cached.redirected_url or url)
+            )
+    return _row(cached)
 
 
 class _PDFWebCrawler(AsyncWebCrawler):
@@ -360,6 +391,10 @@ class NativeBackend:
         for cfg in config if isinstance(config, list) else [config]:
             cfg.verbose = False
             cfg.max_retries = 0
+        if not pdf and len(urls) == 1 and not isinstance(config, list):
+            hit = await _cached_hit(urls[0], config)
+            if hit is not None:
+                return [hit]
         crawler_type = _PDFWebCrawler if pdf else AsyncWebCrawler
         crawler = crawler_type(config=browser, logger=AsyncLogger(verbose=False),
                                crawler_strategy=PDFCrawlerStrategy() if pdf else None)

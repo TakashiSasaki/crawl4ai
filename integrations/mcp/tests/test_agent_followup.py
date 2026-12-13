@@ -54,6 +54,8 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
                     result = await session.call_tool(name, {**args, "cache_mode": "read_only"})
                     self.assertFalse(result.isError)
                     self.assertEqual(result.structuredContent["cache_mode"], "read_only")
+                    self.assertIn("status_code", result.structuredContent)
+                    self.assertIn("http_status_verified", result.structuredContent)
                     request = [r for r in self.backend.requests if isinstance(r, t.CallToolRequest)][-1]
                     self.assertEqual(request.params.arguments["crawler_config"]["params"]["cache_mode"]["params"], "read_only")
 

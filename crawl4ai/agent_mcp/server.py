@@ -363,12 +363,26 @@ def create_app(settings: Settings | None = None, *, backend: Backend | None = No
     return app
 
 
+class _BenignDiscoverProbeFilter(logging.Filter):
+    """Suppress repeated root WARNING noise from tunnel-client's server/discover probes."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno != logging.WARNING:
+            return True
+        message = record.getMessage()
+        return not (
+            "Failed to validate request:" in message
+            and "input_value='server/discover'" in message
+        )
+
+
 def main(*, default_backend: str = "native", backends=("native", "sse")) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version="%(prog)s " + version())
     parser.add_argument("--backend", choices=backends, default=default_backend)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger().addFilter(_BenignDiscoverProbeFilter())
     logging.getLogger("httpx").setLevel(logging.WARNING)
     # The SDK may include upstream URLs or upstream response bodies in errors.
     # Log only the failure category above.

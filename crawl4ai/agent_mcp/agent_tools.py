@@ -598,6 +598,8 @@ class AgentService:
             raise
         except Exception:
             raise ToolFailure("Invalid selector or extraction schema.") from None
+        status_code = _row_http_status(row)
+        result.update(status_code=status_code, http_status_verified=status_code is not None)
         result.update(cache_report(row, cache_mode, wait))
         if wait is not None:
             result.update(wait=wait, cache_read=False)
