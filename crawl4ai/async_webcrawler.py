@@ -686,13 +686,21 @@ class AsyncWebCrawler:
                     )
 
                     # Update cache if appropriate. A cached row is replayed as a
-                    # success, so failed or incomplete processing stays out.
+                    # success without an HTTP status, so failed, HTTP 4xx/5xx,
+                    # or incomplete processing stays out.
+                    _effective_status = (
+                        crawl_result.redirected_status_code
+                        if isinstance(crawl_result.redirected_status_code, int)
+                        else crawl_result.status_code
+                    )
+                    _http_error = isinstance(_effective_status, int) and 400 <= _effective_status <= 599
                     if (
                         cache_context.should_write()
                         and not bool(cached_result)
                         and crawl_result.success
                         and crawl_result.markdown is not None
                         and not crawl_result._processing_failed
+                        and not _http_error
                     ):
                         await async_db_manager.acache_url(crawl_result)
 

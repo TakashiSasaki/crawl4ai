@@ -184,3 +184,50 @@ async def test_failed_row_from_older_version_is_recrawled(cache, site):
 
     replay = await crawl(site.url())
     assert replay.cache_status == "hit" and "real page text" in replay.markdown
+
+
+@pytest.mark.asyncio
+async def test_http_error_status_is_not_cached(cache, site):
+    from crawl4ai.models import AsyncCrawlResponse
+
+    class _StatusStrategy:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def start(self):
+            pass
+
+        async def close(self):
+            pass
+
+        def update_user_agent(self, user_agent):
+            pass
+
+        async def crawl(self, url, config=None):
+            return AsyncCrawlResponse(
+                html=FULL_PAGE.decode(),
+                response_headers={"content-type": "text/html"},
+                status_code=self.status_code,
+            )
+
+    for status in (404, 500):
+        url = site.url(f"err-{status}")
+        async with AsyncWebCrawler(crawler_strategy=_StatusStrategy(status), verbose=False) as crawler:
+            res = await crawler.arun(url, config=CrawlerRunConfig(cache_mode=CacheMode.ENABLED))
+        assert res.status_code == status
+        assert await cache.aget_cached_url(url) is None
+
+    # A previously cached 200 copy is preserved when a later WRITE_ONLY returns 404.
+    site.up()
+    ok = await crawl(site.url("good"))
+    assert ok.success and ok.status_code == 200
+    async with AsyncWebCrawler(crawler_strategy=_StatusStrategy(404), verbose=False) as crawler:
+        await crawler.arun(site.url("good"), config=CrawlerRunConfig(cache_mode=CacheMode.WRITE_ONLY))
+    replay = await crawl(site.url("good"), CacheMode.READ_ONLY)
+    assert replay.cache_status == "hit" and "real page text" in replay.markdown
