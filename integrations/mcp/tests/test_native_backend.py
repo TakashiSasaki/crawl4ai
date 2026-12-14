@@ -237,7 +237,8 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             crawler = factory.return_value
             crawler.arun.return_value = CrawlResultContainer(row)
             result = await service.call_tool(request("html", url=url))
-            self.assertFalse(result.structuredContent["http_status_verified"])
+            self.assertTrue(result.structuredContent["http_status_verified"])
+            self.assertEqual(result.structuredContent["status_code"], 200)
             self.assertIn("River", result.structuredContent["content"])
             self.assertNotIn("hidden", result.structuredContent["content"])
             for tool, binary, key in (("pdf", pdf, "page_count"),
@@ -645,3 +646,58 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(fail_item["success"])
             self.assertEqual(fail_item["status_code"], 404)
             self.assertIn("error", fail_item)
+
+    async def test_round2_chunk_list_rewind_and_extractors(self):
+        from crawl4ai.agent_mcp.documents import document_view
+        service = self.service()
+        # List prefix before a long link should rewind to the newline before '  * '.
+        list_md = "Intro line.\n  * [Very Long Link Label](https://example.invalid/very/long/url/path)"
+        lid = service.store.put_document(list_md, kind="markdown", source_url="https://example.invalid/list")
+        p1 = document_view(service.store, lid, offset=0, chunk_size=30, mode="content")
+        self.assertEqual(p1["content"], "Intro line.\n")
+        p2 = document_view(service.store, lid, offset=p1["next_offset"], chunk_size=200, mode="content")
+        self.assertEqual(p2["content"], "  * [Very Long Link Label](https://example.invalid/very/long/url/path)")
+
+        html_doc = (
+            "<html><body><nav><a href='/nav'>Nav</a></nav>"
+            "<main><a href='/empty'><img src='x.png'/></a><a href='/ok'>Article</a></main>"
+            "</body></html>"
+        )
+        row = CrawlResult(url="https://fixture.invalid/page", html=html_doc, success=True, status_code=200)
+        with patch.object(native, "AsyncWebCrawler", return_value=AsyncMock()) as factory:
+            factory.return_value.arun.return_value = CrawlResultContainer(row)
+            sel_res = await service.call_tool(request(
+                "extract_by_selector",
+                url="https://fixture.invalid/page",
+                css_selector="a[href]",
+                scope="main",
+                skip_empty=True,
+                attributes=["text", "href"],
+            ))
+            self.assertFalse(sel_res.isError)
+            items = sel_res.structuredContent["items"]
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["text"], "Article")
+            self.assertEqual(items[0]["href"], "https://fixture.invalid/ok")
+
+            json_res = await service.call_tool(request(
+                "extract_json",
+                url="https://fixture.invalid/page",
+                base_selector="main",
+                skip_empty_items=True,
+                json_schema={
+                    "type": "array",
+                    "x-selector": "a",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "href": {"type": "string", "x-attribute": "href"},
+                        },
+                        "required": ["title", "href"],
+                    },
+                },
+            ))
+            self.assertFalse(json_res.isError)
+            self.assertEqual(len(json_res.structuredContent["data"]), 1)
+            self.assertEqual(json_res.structuredContent["data"][0]["href"], "https://fixture.invalid/ok")

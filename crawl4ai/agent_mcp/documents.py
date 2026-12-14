@@ -133,6 +133,11 @@ def document_view(store, identifier: str, *, offset=0, chunk_size=10000, mode="c
     if offset + len(chunk) < len(text) and doc["kind"] == "markdown":
         safe_chunk = trim_incomplete_markdown_link(chunk)
         if safe_chunk and len(safe_chunk) < len(chunk):
+            nl = safe_chunk.rfind("\n")
+            if nl > 0 and re.match(r"^\s*(?:[-*+]|\d+\.|#{1,6})\s*$", safe_chunk[nl + 1:]):
+                rewound = safe_chunk[:nl + 1]
+                if rewound:
+                    safe_chunk = rewound
             chunk = safe_chunk
     next_offset = offset+len(chunk)
     return {**result, "content": chunk, "offset": offset, "returned_chars": len(chunk),

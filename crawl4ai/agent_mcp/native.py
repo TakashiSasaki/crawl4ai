@@ -333,7 +333,12 @@ class NativeBackend:
         # HTTP status. The facade owns artifact storage and download tokens.
         if name == "html":
             html = preprocess_html_for_schema(row["html"])
-            return _text({"html": html, "url": original, "success": True})
+            out = {"html": html, "url": original, "success": True}
+            if row.get("status_code") is not None:
+                out["status_code"] = row["status_code"]
+            if row.get("redirected_status_code") is not None:
+                out["redirected_status_code"] = row["redirected_status_code"]
+            return _text(out)
         if name == "md":
             mode = args.get("f", "fit")
             field = "raw_markdown" if mode == "raw" else "fit_markdown"

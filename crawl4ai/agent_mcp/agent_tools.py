@@ -124,12 +124,18 @@ def new_tools():
                                    "description": "Return dictionaries, e.g. [text, href], from the same elements in one fetch. text means readable text; missing attributes are null. href/src are resolved using the final page URL and HTML base. Cannot combine with attribute or include_html=true."},
                     **copy.deepcopy(WAIT_PROPERTIES),
                     "cache_mode": copy.deepcopy(CACHE_PROPERTY),
+                    "scope": {"type": "string", "enum": ["all", "main"], "default": "all",
+                              "description": "DOM scope: 'all' (default) searches the whole document; 'main' prioritizes article/main/[role='main'] content to reduce nav/footer noise."},
+                    "skip_empty": {"type": "boolean", "default": False,
+                                   "description": "Exclude elements whose extracted text/attribute is empty before pagination."},
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}, ["url", "css_selector"]),
-        extra_tool("extract_json", "Extract structured data using JSON Schema with CSS annotations. Put x-selector on the array schema to select repeated rows, and field selectors inside items. Example: " + json.dumps(ARRAY_EXTRACTION_EXAMPLE, separators=(",", ":")) + ". Header-only rows are excluded; missing optional fields are omitted. x-attribute selects an attribute. Output is validated against the schema. No LLM call is made." + PAGE_CACHE_DESCRIPTION,
+        extra_tool("extract_json", "Extract structured data using JSON Schema with CSS annotations. Put x-selector on the array schema to select repeated rows, and field selectors inside items. Example: " + json.dumps(ARRAY_EXTRACTION_EXAMPLE, separators=(",", ":")) + ". Header-only rows are excluded; missing optional fields are omitted. x-attribute selects an attribute (href/src are resolved against the page URL). Output is validated against the schema. No LLM call is made." + PAGE_CACHE_DESCRIPTION,
                    {"url": {"type": "string"}, "json_schema": {"type": "object"},
                     **copy.deepcopy(WAIT_PROPERTIES),
                     "cache_mode": copy.deepcopy(CACHE_PROPERTY),
+                    "skip_empty_items": {"type": "boolean", "default": False,
+                                         "description": "For array schemas, drop empty objects or items whose extracted fields are all empty before validating."},
                     "base_selector": {"type": "string", "default": "body"}}, ["url", "json_schema"]),
     ]
 
@@ -595,10 +601,14 @@ class AgentService:
                 pass  # Malformed page metadata must not prevent extraction.
         try:
             if name == "extract_by_selector":
-                matches = soup.select(args["css_selector"])
+                scope = args.get("scope", "all")
+                if scope not in ("all", "main"):
+                    raise ToolFailure("scope must be 'all' or 'main'.", details={"parameter_path": ["scope"]})
+                search_root = soup
+                if scope == "main":
+                    search_root = soup.select_one("article, main, [role='main']") or soup
+                matches = search_root.select(args["css_selector"])
                 offset, limit = args.get("offset", 0), args.get("limit", 20)
-                if offset > len(matches):
-                    raise ToolFailure("offset exceeds the number of matching elements.")
                 def value(node):
                     if markdown:
                         text = block_markdown(node, base_url)
@@ -606,21 +616,36 @@ class AgentService:
                     if "attributes" in args:
                         fields = {}
                         for key in args["attributes"]:
-                            value = node.get_text(" ", strip=True) if key == "text" else node.get(key.lower())
-                            if key.lower() in {"href", "src"} and isinstance(value, str):
+                            val = node.get_text(" ", strip=True) if key == "text" else node.get(key.lower())
+                            if key.lower() in {"href", "src"} and isinstance(val, str):
                                 try:
-                                    value = urljoin(base_url, value)
+                                    val = urljoin(base_url, val)
                                 except ValueError:
                                     pass
-                            fields[key] = value
+                            fields[key] = val
                         return fields
                     if args.get("attribute"):
-                        return node.get(args["attribute"])
+                        val = node.get(args["attribute"])
+                        if args["attribute"].lower() in {"href", "src"} and isinstance(val, str):
+                            try:
+                                val = urljoin(base_url, val)
+                            except ValueError:
+                                pass
+                        return val
                     return str(node) if args.get("include_html") else node.get_text(" ", strip=True)
-                items = [value(node) for node in matches[offset:offset+limit]]
+                all_items = [value(node) for node in matches]
+                if args.get("skip_empty"):
+                    all_items = [
+                        item for item in all_items
+                        if not _is_empty_extracted(item)
+                        and not (isinstance(item, dict) and "text" in item and not str(item.get("text") or "").strip())
+                    ]
+                if offset > len(all_items):
+                    raise ToolFailure("offset exceeds the number of matching elements.")
+                items = all_items[offset:offset+limit]
                 next_offset = offset+len(items)
-                result = {"items": items, "total_matches": len(matches), "offset": offset,
-                          "next_offset": next_offset if next_offset < len(matches) else None}
+                result = {"items": items, "total_matches": len(all_items), "offset": offset,
+                          "next_offset": next_offset if next_offset < len(all_items) else None}
                 if markdown:
                     result["output_format"] = "markdown"
             else:
@@ -629,11 +654,13 @@ class AgentService:
                 root = soup.select_one(args.get("base_selector", "body"))
                 if root is None:
                     raise ToolFailure("base_selector matched no element.")
-                data = extract_schema(root, schema, schema)
+                data = extract_schema(root, schema, schema, base_url=base_url,
+                                      skip_empty_items=bool(args.get("skip_empty_items", False)))
                 try:
                     Draft202012Validator(schema).validate(data)
                 except ValidationError as error:
-                    raise ToolFailure("Extracted data does not satisfy JSON Schema at " + ".".join(map(str,error.absolute_path))) from None
+                    loc = ".".join(map(str, error.absolute_path)) or "<root>"
+                    raise ToolFailure(f"Extracted data does not satisfy JSON Schema at {loc}: {error.message}") from None
                 result = {"data": data}
         except ToolFailure:
             raise
@@ -673,19 +700,46 @@ def validate_extraction_schema(schema):
         raise ToolFailure("Invalid JSON Schema.") from None
 
 
-def extract_schema(node, schema, root_schema, depth=0):
+def _is_empty_extracted(value):
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() == ""
+    if isinstance(value, dict):
+        return not value or all(_is_empty_extracted(v) for v in value.values())
+    if isinstance(value, list):
+        return not value or all(_is_empty_extracted(v) for v in value)
+    return False
+
+
+def extract_schema(node, schema, root_schema, depth=0, *, base_url=None, skip_empty_items=False):
     if depth > 12:
         raise ToolFailure("Extraction schema recursion is too deep.")
     if "$ref" in schema:
         target = root_schema
         for key in schema["$ref"][2:].split("/"):
             target = target[key.replace("~1", "/").replace("~0", "~")]
-        return extract_schema(node, target, root_schema, depth+1)
+        return extract_schema(node, target, root_schema, depth+1, base_url=base_url, skip_empty_items=skip_empty_items)
     kind = schema.get("type", "string")
     selector = schema.get("x-selector")
     if kind == "array":
         matches = node.select(selector) if selector else [node]
-        return [extract_schema(item, schema.get("items", {}), root_schema, depth+1) for item in matches]
+        items = [extract_schema(item, schema.get("items", {}), root_schema, depth+1,
+                                base_url=base_url, skip_empty_items=skip_empty_items) for item in matches]
+        if skip_empty_items:
+            req_fields = []
+            if isinstance(schema.get("items"), dict):
+                req_fields = schema["items"].get("required") or []
+            filtered = []
+            for item in items:
+                if _is_empty_extracted(item):
+                    continue
+                if req_fields and isinstance(item, dict):
+                    if any(k not in item or _is_empty_extracted(item[k]) for k in req_fields):
+                        continue
+                filtered.append(item)
+            items = filtered
+        return items
     if selector:
         node = node.select_one(selector)
         if node is None:
@@ -693,13 +747,20 @@ def extract_schema(node, schema, root_schema, depth=0):
     if kind == "object":
         result = {}
         for key, child in schema.get("properties", {}).items():
-            value = extract_schema(node, child, root_schema, depth+1)
+            value = extract_schema(node, child, root_schema, depth+1,
+                                   base_url=base_url, skip_empty_items=skip_empty_items)
             if value is not None:
                 result[key] = value
         return result
-    value = node.get(schema["x-attribute"]) if schema.get("x-attribute") else node.get_text(" ", strip=True)
+    attr = schema.get("x-attribute")
+    value = node.get(attr) if attr else node.get_text(" ", strip=True)
     if value is None:
         return None
+    if attr and attr.lower() in {"href", "src"} and isinstance(value, str) and base_url:
+        try:
+            value = urljoin(base_url, value)
+        except ValueError:
+            pass
     if kind in ("number", "integer"):
         return int(value.replace(",", "")) if kind == "integer" else float(value.replace(",", ""))
     if kind == "boolean":
