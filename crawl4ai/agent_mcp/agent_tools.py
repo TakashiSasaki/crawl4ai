@@ -168,6 +168,10 @@ def tool_schema(tool):
         props["cache_mode"] = copy.deepcopy(CACHE_PROPERTY)
         result.description = "Fetch processed HTML with bounded output. Continue using document_id and read_document; use extract_by_selector or extract_json for structured extraction." + PAGE_CACHE_DESCRIPTION
     elif tool.name == "crawl":
+        props["output_format"] = {"type": "string", "enum": ["full", "markdown"], "default": "full",
+                                  "description": "Output format: 'full' (default) returns full crawl rows; 'markdown' omits raw HTML and returns compact per-URL Markdown plus document_id."}
+        props["filter_type"] = {"type": "string", "enum": ["fit", "raw"], "default": "fit",
+                                "description": "Markdown filter when output_format='markdown': 'fit' (default) or 'raw'."}
         result.description = ("Fetch rendered pages from one or more URLs and return structured crawl results. Browser and crawler configuration are subject to backend restrictions. This deployment rejects caller-supplied JavaScript and disables hook actions."
                               " Page cache: crawler_config.cache_mode defaults to \"bypass\" (live fetch, no cache read or write);"
                               " set \"enabled\", \"read_only\" or \"write_only\" to use the page cache. Each result row includes"
@@ -497,8 +501,45 @@ class AgentService:
                 status_code = _row_http_status(row)
                 return json_result({**document_view(self.store, identifier, **view), "status_code": status_code,
                                     "http_status_verified": status_code is not None, **cache_report(row, cache_mode, None)})
+        crawl_output_format = args.pop("output_format", "full") if name == "crawl" else "full"
+        crawl_filter_type = args.pop("filter_type", "fit") if name == "crawl" else "fit"
+        if name == "crawl":
+            if crawl_output_format not in {"full", "markdown"}:
+                raise ToolFailure("output_format must be 'full' or 'markdown'.",
+                                  details={"parameter_path": ["output_format"]})
+            if crawl_filter_type not in {"fit", "raw"}:
+                raise ToolFailure("filter_type must be 'fit' or 'raw' for crawl.",
+                                  details={"parameter_path": ["filter_type"]})
         result = await self.upstream_call(name, args)
         payload = check_result(result)
+        if name == "crawl" and crawl_output_format == "markdown" and isinstance(payload, dict):
+            compact_rows = []
+            for row in payload.get("results", []):
+                if not isinstance(row, dict):
+                    continue
+                row_url = row.get("redirected_url") or row.get("url")
+                item = {
+                    "url": row.get("url") or row_url,
+                    "success": bool(row.get("success", True)),
+                    "status_code": _row_http_status(row),
+                    "cache_status": row.get("cache_status"),
+                    "cached_at": row.get("cached_at"),
+                }
+                failure = _row_failure(row)
+                if failure is not None:
+                    item["success"] = False
+                    item["error"] = {"code": failure.code, "message": str(failure)}
+                else:
+                    try:
+                        md_text = page_markdown(row, crawl_filter_type)
+                    except ToolFailure as exc:
+                        item["success"] = False
+                        item["error"] = {"code": exc.code, "message": str(exc)}
+                    else:
+                        item["document_id"] = self.store.put_document(md_text, kind="markdown", source_url=row_url)
+                        item["markdown"] = md_text
+                compact_rows.append(item)
+            return json_result({"output_format": "markdown", "filter_type": crawl_filter_type, "results": compact_rows})
         if name in ("html", "ask"):
             text = payload.get("html") if name == "html" and isinstance(payload, dict) else json.dumps(payload, ensure_ascii=False, indent=2)
             if not isinstance(text, str):

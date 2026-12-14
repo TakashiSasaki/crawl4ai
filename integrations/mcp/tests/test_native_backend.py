@@ -576,3 +576,72 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
             crawler.close.assert_awaited_once()
+
+    async def test_outline_lead_excerpt_link_safe_chunk_and_compact_crawl(self):
+        from crawl4ai.agent_mcp.documents import document_view, extract_lead_excerpt
+        from crawl4ai.models import MarkdownGenerationResult
+        service = self.service()
+        long_md = (
+            "# Main Title\n\nOpening summary paragraph.\n\n"
+            + ("filler text " * 60)
+            + "\n\n## [Access Ranking](https://example.invalid/ranking/very-long-path-that-would-cut)"
+        )
+        doc_id = service.store.put_document(long_md, kind="markdown", source_url="https://example.invalid/")
+        outline = document_view(service.store, doc_id, mode="outline")
+        self.assertIn("lead_excerpt", outline)
+        self.assertIn("Opening summary paragraph.", outline["lead_excerpt"])
+        self.assertNotIn("[Access Ranking](", outline["lead_excerpt"])
+        self.assertFalse(outline["lead_excerpt"].rstrip(".").endswith("##"))
+
+        # Content chunking should not split inside a Markdown link and next_offset should resume at '['.
+        chunk_md = "Intro text. [Click Here](https://example.invalid/very/long/target/url) trailing."
+        chunk_id = service.store.put_document(chunk_md, kind="markdown", source_url="https://example.invalid/c")
+        part1 = document_view(service.store, chunk_id, offset=0, chunk_size=35, mode="content")
+        self.assertTrue(part1["has_more"])
+        self.assertEqual(part1["content"], "Intro text. ")
+        self.assertEqual(part1["next_offset"], len("Intro text. "))
+        part2 = document_view(service.store, chunk_id, offset=part1["next_offset"], chunk_size=100, mode="content")
+        self.assertFalse(part2["has_more"])
+        self.assertEqual(part2["content"], "[Click Here](https://example.invalid/very/long/target/url) trailing.")
+
+        # Test extract_lead_excerpt directly with pre-truncated text
+        self.assertNotIn("[Access", extract_lead_excerpt("Summary.\n\n## [Access](https://example.com/a", 200))
+
+        # Test crawl output_format='markdown' omits raw HTML and returns document_id + compact markdown.
+        row_ok = CrawlResult(
+            url="https://fixture.invalid/ok",
+            html="<html><body><h1>Hello</h1><p>World</p></body></html>",
+            cleaned_html="<h1>Hello</h1><p>World</p>",
+            markdown=MarkdownGenerationResult(raw_markdown="# Hello\n\nWorld", fit_markdown="# Hello\n\nWorld", markdown_with_citations="", references_markdown=""),
+            success=True,
+            status_code=200,
+        )
+        row_fail = CrawlResult(
+            url="https://fixture.invalid/missing",
+            html="",
+            success=False,
+            status_code=404,
+            error_message="HTTP 404",
+        )
+        with patch.object(native, "AsyncWebCrawler", return_value=AsyncMock()) as factory:
+            crawler = factory.return_value
+            crawler.arun_many.return_value = [row_ok, row_fail]
+            result = await service.call_tool(request(
+                "crawl",
+                urls=["https://fixture.invalid/ok", "https://fixture.invalid/missing"],
+                output_format="markdown",
+                filter_type="fit",
+            ))
+            self.assertFalse(result.isError)
+            data = result.structuredContent
+            self.assertEqual(data["output_format"], "markdown")
+            self.assertEqual(len(data["results"]), 2)
+            ok_item, fail_item = data["results"]
+            self.assertTrue(ok_item["success"])
+            self.assertIn("document_id", ok_item)
+            self.assertIn("World", ok_item["markdown"])
+            self.assertNotIn("html", ok_item)
+            self.assertNotIn("cleaned_html", ok_item)
+            self.assertFalse(fail_item["success"])
+            self.assertEqual(fail_item["status_code"], 404)
+            self.assertIn("error", fail_item)
