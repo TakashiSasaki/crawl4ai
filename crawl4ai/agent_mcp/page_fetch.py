@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import math
 import re
+from urllib.parse import unquote, urlsplit
 
 import soupsieve
 
@@ -93,6 +94,17 @@ def cache_report(row, mode, wait):
     return report
 
 
+def is_pdf_url(url):
+    """Treat a .pdf path suffix as a routing hint; the PDF parser validates the body."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        path = unquote(urlsplit(url).path)
+    except ValueError:
+        return False
+    return path.casefold().endswith(".pdf")
+
+
 def crawl_arguments(url, wait, *, markdown_filter=None, cache_mode=None):
     if wait is not None and wait["selector"] is None and url.startswith("raw:"):
         # v0.9.5 otherwise takes the raw HTML shortcut and ignores browser delay.
@@ -115,8 +127,9 @@ def crawl_arguments(url, wait, *, markdown_filter=None, cache_mode=None):
         if markdown_filter == "fit":
             # Match the installed v0.9.5 /md handler's defaults exactly.
             generator["content_filter"] = {"type": "PruningContentFilterLXML", "params": {}}
+        strategy = "PDFContentScrapingStrategy" if is_pdf_url(url) else "LXMLWebScrapingStrategy"
         params.update(markdown_generator={"type": "DefaultMarkdownGenerator", "params": generator},
-                      scraping_strategy={"type": "LXMLWebScrapingStrategy", "params": {}})
+                      scraping_strategy={"type": strategy, "params": {}})
     if params:
         args["crawler_config"] = {"type": "CrawlerRunConfig", "params": params}
     return args

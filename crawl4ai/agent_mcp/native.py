@@ -30,6 +30,7 @@ from ..utils import preprocess_html_for_schema
 from . import native_ask
 from .native_policy import NativePolicy
 from .pdf_egress import PinnedPDF
+from .page_fetch import is_pdf_url
 from .tool_errors import BackendToolFailure, UpstreamUnavailable
 
 
@@ -382,6 +383,15 @@ class NativeBackend:
                 urls.append(url)
         if not urls:
             return _error(400, "URL blocked")
+        if (len(urls) == 1 and not configs and is_pdf_url(urls[0])
+                and not isinstance(base.scraping_strategy, PDFContentScrapingStrategy)):
+            # Single-URL PDF reads use the existing pinned download/parser path.
+            # The filename is only a routing hint; PinnedPDF and pypdf validate
+            # the downloaded bytes under the normal redirect/resource limits.
+            pdf_config = self.policy.run_config({"scraping_strategy": {
+                "type": "PDFContentScrapingStrategy", "params": {}}})
+            base.scraping_strategy = pdf_config.scraping_strategy
+            pdf = True
         rows = await self._run(urls, browser, configs or base, pdf=pdf)
         end_memory = psutil.Process().memory_info().rss
         return _text({

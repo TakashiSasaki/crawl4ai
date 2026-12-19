@@ -141,6 +141,42 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Retained history",section["content"]); self.assertIn("More context",section["content"])
             self.assertNotIn("Last paragraph",section["content"]); self.assertEqual(len(self.backend.requests),before)
 
+    async def test_pdf_markdown_uses_the_pdf_scraper(self):
+        url = "https://fixture.example/notice.pdf"
+        async with self.facade() as (session, _):
+            result = await session.call_tool("md", {
+                "url": url, "filter_type": "raw", "cache_mode": "bypass",
+            })
+            self.assertFalse(result.isError)
+            self.assertIn("Overview", result.structuredContent["content"])
+            native = [r for r in self.backend.requests if isinstance(r, t.CallToolRequest)][-1]
+            self.assertEqual(native.params.name, "crawl")
+            scraping = native.params.arguments["crawler_config"]["params"]["scraping_strategy"]
+            self.assertEqual(scraping["type"], "PDFContentScrapingStrategy")
+
+    async def test_pdf_markdown_legacy_cache_revision_uses_pdf_scraper(self):
+        url = "https://fixture.example/notice.pdf"
+        async with self.facade() as (session, _):
+            result = await session.call_tool("md", {
+                "url": url, "filter_type": "raw", "cache_revision": "legacy-1",
+            })
+            self.assertFalse(result.isError)
+            native = [r for r in self.backend.requests if isinstance(r, t.CallToolRequest)][-1]
+            self.assertEqual(native.params.name, "crawl")
+            scraping = native.params.arguments["crawler_config"]["params"]["scraping_strategy"]
+            self.assertEqual(scraping["type"], "PDFContentScrapingStrategy")
+
+    async def test_html_mode_rejects_pdf_with_unsupported_media_error(self):
+        url = "https://fixture.example/notice.pdf"
+        async with self.facade() as (session, _):
+            before = sum(isinstance(r, t.CallToolRequest) for r in self.backend.requests)
+            result = await session.call_tool("html", {"url": url, "cache_mode": "bypass"})
+            self.assertTrue(result.isError)
+            self.assertEqual(result.structuredContent["error"]["code"], "unsupported_media_type")
+            self.assertIn("use md", result.structuredContent["error"]["message"])
+            after = sum(isinstance(r, t.CallToolRequest) for r in self.backend.requests)
+            self.assertEqual(after, before)
+
     async def test_descriptive_schema_legacy_aliases_and_disabled_tools(self):
         async with self.facade() as (session,_):
             catalog={tool.name:tool for tool in (await session.list_tools()).tools}

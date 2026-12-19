@@ -270,6 +270,24 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["metadata"]["date"], "2026-01-01T00:00:00")
             self.assertEqual(base64.b64decode(row["pdf"]), b"%PDF-\xff")
 
+    async def test_single_pdf_url_uses_pdf_crawler_without_manual_strategy(self):
+        from crawl4ai.processors.pdf import PDFCrawlerStrategy
+        url = "https://fixture.invalid/notice.pdf"
+        row = CrawlResult(url=url, html="<div>PDF content</div>", success=True,
+                          status_code=200, cleaned_html="<div>PDF content</div>")
+        with patch.object(native, "_PDFWebCrawler", return_value=AsyncMock()) as pdf_factory, \
+                patch.object(native, "AsyncWebCrawler", return_value=AsyncMock()) as browser_factory:
+            pdf_factory.return_value.arun.return_value = CrawlResultContainer(row)
+            browser_factory.return_value.arun.return_value = CrawlResultContainer(row)
+            result = await self.call("crawl", urls=[url], crawler_config={
+                "scraping_strategy": {"type": "LXMLWebScrapingStrategy", "params": {}}
+            })
+        self.assertEqual(result["results"][0]["success"], True)
+        pdf_factory.assert_called_once()
+        browser_factory.assert_not_called()
+        self.assertIsInstance(pdf_factory.call_args.kwargs["crawler_strategy"], PDFCrawlerStrategy)
+        self.assertIsInstance(pdf_factory.return_value.arun.await_args.kwargs["config"].scraping_strategy, PinnedPDF)
+
     async def test_pdf_download_and_parser_leave_loop_free(self):
         from pypdf import PdfWriter
         writer = PdfWriter()

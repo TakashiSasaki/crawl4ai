@@ -25,7 +25,7 @@ import soupsieve
 from .content_store import ContentStore
 from .content_cleanup import block_markdown, clean_markdown
 from .documents import bm25_context, document_view
-from .page_fetch import (CACHE_PROPERTY, WAIT_PROPERTIES, cache_report, crawl_arguments, first_page, page_markdown,
+from .page_fetch import (CACHE_PROPERTY, WAIT_PROPERTIES, cache_report, crawl_arguments, first_page, is_pdf_url, page_markdown,
                          pop_cache_mode, pop_wait_options, wait_failure)
 from .tool_errors import BackendToolFailure, ToolFailure, argument_failure
 
@@ -436,7 +436,9 @@ class AgentService:
                 raise ToolFailure("cache_mode supports filter_type raw, fit or bm25.",
                                   details={"parameter_path": ["cache_mode"]})
             status_code = None
-            if wait is not None or (filtering in {"raw", "fit", "bm25"} and revision == "0"):
+            if (wait is not None
+                    or (is_pdf_url(source_url) and filtering in {"raw", "fit", "bm25"})
+                    or (filtering in {"raw", "fit", "bm25"} and revision == "0")):
                 row = await self.rendered_page(source_url, wait, markdown_filter="raw" if filtering == "bm25" else filtering,
                                                cache_mode=cache_mode)
                 text = page_markdown(row, filtering)
@@ -496,6 +498,12 @@ class AgentService:
             args.setdefault("context_type", "doc")
             args.setdefault("max_results", 5)
         if name == "html":
+            if is_pdf_url(source_url):
+                raise ToolFailure(
+                    "The target URL is a PDF, not an HTML page; use md to extract its text.",
+                    "unsupported_media_type",
+                    details={"reason": "unsupported_media_type", "media_type": "application/pdf"},
+                )
             cache_mode = pop_cache_mode(args, None)
             if cache_mode not in (None, "bypass"):
                 # Only the crawl path can read or write the page cache.
