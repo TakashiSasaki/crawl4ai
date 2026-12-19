@@ -51,6 +51,8 @@ def pdf_response(content):
 
 class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Preserve asyncio debug checks but avoid false slow-callback notices for local browser fixtures.
+        asyncio.get_running_loop().slow_callback_duration = 2.0
         self.settings = SimpleNamespace(max_concurrency=1, call_timeout=10, queue_timeout=1)
         self.backend = native.NativeBackend(self.settings)
         self.policy = self.backend.policy

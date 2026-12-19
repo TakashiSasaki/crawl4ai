@@ -151,6 +151,8 @@ class FixtureBackend:
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Keep debug-mode stall reporting useful without flagging normal local MCP round trips.
+        asyncio.get_running_loop().slow_callback_duration = 2.0
         self.temp = tempfile.TemporaryDirectory()
         self.auth = Path(self.temp.name) / "authorization"
         self.auth.write_text("Bearer fixture-only-secret\n")

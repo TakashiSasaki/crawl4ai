@@ -129,7 +129,7 @@ def new_tools():
     return [
         extra_tool("read_document", "Read a stored document without fetching its URL again. Content uses Unicode character offsets. mode=outline lists H1-H3 with section IDs; section_id reads one section. Follow next_offset until has_more=false. If document_not_found is returned, repeat the original retrieval request; the URL cannot be reconstructed from the ID alone.",
                    {"document_id": {"type": "string"}, **VIEW_PROPERTIES}, ["document_id"]),
-        extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. Use attributes=[\"text\",\"href\"] for title/absolute-URL pairs in one fetch. Optional CSS wait_for_selector and delay_seconds support dynamic content. Results are paginated; large results are stored for read_document. No model credentials required." + PAGE_CACHE_DESCRIPTION,
+        extra_tool("extract_by_selector", "Fetch a rendered page and extract CSS-matched elements. Returns text by default or a named attribute. The legacy attribute option returns raw HTML attribute values; use attributes=[\"text\",\"href\"] for title/absolute-URL pairs in one fetch. Optional CSS wait_for_selector and delay_seconds support dynamic content. Results are paginated; large results are stored for read_document. No model credentials required." + PAGE_CACHE_DESCRIPTION,
                    {"url": {"type": "string"}, "css_selector": {"type": "string", "minLength": 1},
                     "attribute": {"type": "string"}, "include_html": {"type": "boolean", "default": False},
                     "output_format": {"type": "string", "enum": ["text", "markdown"], "default": "text",
@@ -653,13 +653,8 @@ class AgentService:
                             fields[key] = val
                         return fields
                     if args.get("attribute"):
-                        val = node.get(args["attribute"])
-                        if args["attribute"].lower() in {"href", "src"} and isinstance(val, str):
-                            try:
-                                val = urljoin(base_url, val)
-                            except ValueError:
-                                pass
-                        return val
+                        # Preserve legacy raw HTML attribute values; the new multi-attribute form resolves URLs.
+                        return node.get(args["attribute"])
                     return str(node) if args.get("include_html") else node.get_text(" ", strip=True)
                 all_items = [value(node) for node in matches]
                 if args.get("skip_empty"):

@@ -100,6 +100,9 @@ class NativeBackend(FixtureBackend):
 
 class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Debug mode's 100ms callback threshold is too low for the large in-process MCP fixtures on ARM.
+        # Keep reporting stalls over 2s; each MCP call also has its own 5s timeout.
+        asyncio.get_running_loop().slow_callback_duration=2.0
         self.temp=tempfile.TemporaryDirectory(); self.root=Path(self.temp.name)
         self.auth=self.root/"auth"; self.auth.write_text("Bearer fixture-only-secret"); self.auth.chmod(0o600)
         self.backend=NativeBackend(); self.backend_context=serve(self.backend.app)
@@ -425,7 +428,7 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                 "link":{"type":"string","x-selector":"a","x-attribute":"href"}},"required":["name","price"]}}
             result=await session.call_tool("extract_json",{"url":"https://fixture.example/","json_schema":schema})
             self.assertFalse(result.isError)
-            self.assertEqual(result.structuredContent["data"],[{"name":"Apple","price":12,"link":"/apple"},{"name":"Pear","price":23,"link":"/pear"}])
+            self.assertEqual(result.structuredContent["data"],[{"name":"Apple","price":12,"link":"https://fixture.example/apple"},{"name":"Pear","price":23,"link":"https://fixture.example/pear"}])
             before=len(self.backend.requests)
             result=await session.call_tool("extract_json",{"url":"https://fixture.example/","json_schema":{"$ref":"https://evil.example/schema"}})
             self.assertTrue(result.isError)

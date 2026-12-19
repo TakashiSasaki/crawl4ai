@@ -129,7 +129,7 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
         async with self.facade() as (session, _):
             result = await session.call_tool("extract_json", {"url": "https://fixture.example/", "json_schema": ARRAY_EXTRACTION_EXAMPLE})
             self.assertFalse(result.isError)
-            self.assertEqual(result.structuredContent["data"], [{"title": "Apple", "url": "/apple"}, {"title": "Pear"}])
+            self.assertEqual(result.structuredContent["data"], [{"title": "Apple", "url": "https://fixture.example/apple"}, {"title": "Pear"}])
             tool = next(tool for tool in (await session.list_tools()).tools if tool.name == "extract_json")
             self.assertIn(json.dumps(ARRAY_EXTRACTION_EXAMPLE, separators=(",", ":")), tool.description)
 
@@ -154,6 +154,7 @@ class FollowupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paged["next_offset"], 2)
             legacy = (await session.call_tool("extract_by_selector", {
                 "url": "https://origin.example/landing", "css_selector": "a", "attribute": "href"})).structuredContent
+            # The legacy single-attribute form preserves the raw HTML values.
             self.assertEqual(legacy["items"], ["story", None, "/root"])
             text = (await session.call_tool("extract_by_selector", {
                 "url": "https://origin.example/landing", "css_selector": "a"})).structuredContent
