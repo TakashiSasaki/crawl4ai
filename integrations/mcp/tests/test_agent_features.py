@@ -119,6 +119,26 @@ class AgentFeatureTests(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(r,w) as session:
                         await session.initialize(); yield session,port
 
+    async def test_webmux_correlation_id_is_logged_without_document_content_or_url(self):
+        correlation_id="0123456789abcdef0123456789abcdef"
+        source_url="https://private.example/document?query=PRIVATE_QUERY"
+        store=ContentStore(self.root/"correlation-content","https://unused.example")
+        document_id=store.put_document("PRIVATE_DOCUMENT_BODY",kind="markdown",source_url=source_url)
+        service=AgentService(None,store)
+        request=t.CallToolRequest(method="tools/call",params=t.CallToolRequestParams(
+            name="read_document",arguments={"document_id":document_id},
+            _meta={"webmux.moukaeritai.work/correlation_id":correlation_id},
+        ))
+        with self.assertLogs("crawl4ai_http.operations",level="INFO") as captured:
+            result=await service.call_tool(request)
+        self.assertFalse(result.isError)
+        joined="\n".join(captured.output)
+        self.assertIn(f"correlation_id={correlation_id}",joined)
+        self.assertIn("traffic=correlated",joined)
+        self.assertNotIn(source_url,joined)
+        self.assertNotIn("PRIVATE_QUERY",joined)
+        self.assertNotIn("PRIVATE_DOCUMENT_BODY",joined)
+
     async def test_large_unicode_document_reconstructs_without_refetch(self):
         async with self.facade() as (session,_):
             first=(await session.call_tool("md",{"url":"https://fixture.example/"})).structuredContent

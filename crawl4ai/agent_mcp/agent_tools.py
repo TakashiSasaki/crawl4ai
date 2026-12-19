@@ -31,6 +31,23 @@ from .tool_errors import BackendToolFailure, ToolFailure, argument_failure
 
 LOGGER = logging.getLogger("crawl4ai_http.operations")
 REQUEST_META = ContextVar("request_meta", default=None)
+WEBMUX_CORRELATION_META_KEY = "webmux.moukaeritai.work/correlation_id"
+CORRELATION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+def safe_webmux_correlation_id(meta):
+    if not isinstance(meta, dict):
+        meta = getattr(meta, "model_extra", None)
+    if not isinstance(meta, dict):
+        return None
+    value = meta.get(WEBMUX_CORRELATION_META_KEY)
+    return value if isinstance(value, str) and CORRELATION_ID_PATTERN.fullmatch(value) else None
+
+
+def safe_log_token(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+        return None
+    return value
 KNOWN_TOOLS = {"md", "html", "ask", "crawl", "pdf", "screenshot", "execute_js"}
 READ_ONLY_TOOLS = (KNOWN_TOOLS - {"execute_js"}) | {
     "read_document", "extract_by_selector", "extract_json",
@@ -353,6 +370,7 @@ class AgentService:
         name = request.params.name
         started = time.monotonic()
         operation_id = uuid.uuid4().hex[:16]
+        correlation_id = safe_webmux_correlation_id(request.params.meta)
         meta_token = REQUEST_META.set(request.params.meta)
         outcome = "error"
         code = None
@@ -401,8 +419,10 @@ class AgentService:
         finally:
             REQUEST_META.reset(meta_token)
             safe_name = name if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) else "invalid_name"
-            LOGGER.info("tool_call operation_id=%s tool=%s status=%s error_code=%s reason=%s elapsed_ms=%.1f response_chars=%d",
-                        operation_id, safe_name, outcome, code, reason, (time.monotonic()-started)*1000, size)
+            traffic = "correlated" if correlation_id else "unlabeled"
+            LOGGER.info("tool_call operation_id=%s correlation_id=%s traffic=%s tool=%s status=%s error_code=%s reason=%s elapsed_ms=%.1f response_chars=%d",
+                        operation_id, correlation_id or "-", traffic, safe_name, outcome,
+                        safe_log_token(code), safe_log_token(reason), (time.monotonic()-started)*1000, size)
 
     async def execute(self, name, args):
         if name == "read_document":
